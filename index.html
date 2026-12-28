@@ -525,7 +525,7 @@ function saveTask(id){
     }
     const all=t.rec&&$('f_all')&&$('f_all').checked;
     if(all){
-      const m=S.rec[t.rec]||{},body={summary:(t.done?'✅ ':'☐ ')+title};
+      const m=S.rec[t.rec]||{},body={summary:gSum(t.done,title,t.plain)};
       if(d.time&&m.start&&m.start.dateTime)Object.assign(body,timeBody(m.start.dateTime.slice(0,10),d.time,dur));
       S.gq.push({cal:t.cal,id:t.rec,body});later=true;
     }
@@ -1009,7 +1009,7 @@ async function syncCal(manual){
   });
   S.gcal=fresh.concat(S.gcal.filter(e=>!fetched.has(e.cal)&&S.cals.some(c=>c.id===e.cal)));
   // Repetição das tarefas que vêm do Google (lê a regra do evento "mãe")
-  const masters=[...new Map(fresh.filter(e=>e.checklist&&e.rec).map(e=>[e.rec,e.cal])).entries()].slice(0,60);
+  const masters=[...new Map(fresh.filter(e=>isTaskEv(e)&&e.rec).map(e=>[e.rec,e.cal])).entries()].slice(0,60);
   for(const [mid,cal] of masters){
     const r=await gFetch(evUrl(cal,mid),{},acctOf(cal));
     if(r&&r.ok){const j=await r.json();S.rec[mid]={r:j.recurrence||[],start:j.start,end:j.end};}
@@ -1024,6 +1024,10 @@ async function syncCal(manual){
   if(manual)toast('Agenda sincronizada ✅');
   }finally{syncing=false;}
 }
+/* Evento que vira tarefa: com ☐/✅ no título, ou evento comum (sem lista ☐ na descrição) de agenda que você pode editar */
+function isTaskEv(e){if(e.checklist)return true;if(e.raw)return false;const c=calOf(e.cal);return !!(c&&c.write);}
+// Título no Google: feito = ✅; evento comum ainda não feito continua sem símbolo
+function gSum(done,title,plain){return done?'✅ '+title:(plain?title:'☐ '+title);}
 /* Monta as tarefas a partir dos eventos guardados (também roda sem internet, ao ligar/desligar uma agenda) */
 function buildFromGcal(){
   const tdy=today(),selOK=e=>calOn(e.cal);
@@ -1037,12 +1041,13 @@ function buildFromGcal(){
   });
   // Eventos que começam com ☐ ou ✅ viram tarefas. Nas que se repetem, aparece só a próxima vez.
   const oldG={};S.tasks.filter(x=>x.src==='g').forEach(x=>{oldG[x.gcalId]=x;});
-  const cand=S.gcal.filter(e=>e.checklist&&selOK(e)&&!appIds.has(e.id)&&!appIds.has(e.rec));
+  // Todo evento conta como tarefa (das agendas que você pode editar). Eventos comuns já passados não viram "atrasadas".
+  const cand=S.gcal.filter(e=>isTaskEv(e)&&(e.checklist||e.date>=tdy)&&selOK(e)&&!appIds.has(e.id)&&!appIds.has(e.rec));
   const nextOf={};cand.forEach(e=>{if(e.rec&&!e.done&&e.date>=tdy){const c=nextOf[e.rec];if(!c||e.date<c.date)nextOf[e.rec]=e;}});
   const gt=cand.filter(e=>!e.rec||(e.done&&e.date>=addDays(tdy,-14))||nextOf[e.rec]===e).map(e=>{
     const o=oldG[e.id],id='g'+e.id,m=S.meta[id]||S.meta['r:'+e.rec]||{};
     if(o&&o.gsync==='pending')return o;
-    return {id,src:'g',gcalId:e.id,rec:e.rec,cal:e.cal,title:e.title,notes:'',prio:m.prio||2,date:e.date,time:e.time,area:m.area!=null?m.area:e.area,done:e.done,doneAt:e.done?(o&&o.doneAt)||e.date:'',gsync:'',subs:parseSubs(e.desc),desc:e.desc,raw:e.raw,createdAt:tdy};
+    return {id,src:'g',plain:!e.checklist,gcalId:e.id,rec:e.rec,cal:e.cal,title:e.title,notes:'',prio:m.prio||2,date:e.date,time:e.time,area:m.area!=null?m.area:e.area,done:e.done,doneAt:e.done?(o&&o.doneAt)||e.date:'',gsync:'',subs:parseSubs(e.desc),desc:e.desc,raw:e.raw,createdAt:tdy};
   });
   // Tarefas dentro dos blocos (Trabalho, Casa, Autocuidado…): linhas ☐/✅ na descrição dos eventos de ontem até 2 semanas
   const oldB={};S.tasks.filter(x=>x.src==='b').forEach(x=>{oldB[x.id]=x;});
@@ -1075,7 +1080,7 @@ async function pushGcal(t){
   const cal=t.cal||'primary',acct=acctOf(cal);
   if(!navigator.onLine||!tokenOK(acct)){if(t.src||t.date||t.gcalId){t.gsync='pending';save();}return;}
   if(t.src==='g'){
-    const body={summary:(t.done?'✅ ':'☐ ')+t.title};
+    const body={summary:gSum(t.done,t.title,t.plain)};
     if(t.subs&&t.subs.length)body.description=buildDesc(t);
     else if(t.rawDirty)body.description=t.raw||'';
     if(t.gfull){const ev=S.gcal.find(e=>e.id===t.gcalId);Object.assign(body,timeBody(t.date,t.time,(ev&&ev.dur)||60));}

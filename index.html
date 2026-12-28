@@ -57,6 +57,13 @@ input,select,textarea{width:100%;padding:10px;border:1px solid var(--line);borde
 .seg{display:flex;gap:6px;overflow-x:auto;margin:10px 0 2px}
 .seg button{border:1px solid var(--line);background:#fff;border-radius:20px;padding:7px 13px;font-size:13px;white-space:nowrap;color:var(--ink)}
 .seg button.on{background:var(--pri);color:#fff;border-color:var(--pri)}
+.wheel{position:relative;width:min(94vw,360px);height:min(94vw,360px);margin:6px auto}
+.wheel .ctr{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-family:Georgia,serif;font-size:26px;text-align:center;max-width:90px;line-height:1.1}
+.bw{position:absolute;transform:translate(-50%,-50%);width:76px;text-align:center}
+.bub{width:62px;height:62px;border-radius:50%;border:2px solid #cfd9f3;font-size:26px;padding:0;background:linear-gradient(to top,#4f86f0 var(--f),#e8eefc var(--f));box-shadow:0 2px 6px rgba(79,134,240,.25)}
+.bl{font-size:11px;color:var(--mut);margin-top:2px}
+.bars{display:flex;align-items:flex-end;gap:4px;height:90px;margin:6px 0 10px}
+.bars i{flex:1;background:#4f86f0;border-radius:3px 3px 0 0;min-height:3px}
 .banner{background:#e8f0fe;border-radius:14px;padding:12px;margin:8px 0;font-size:14px}
 .steps{font-size:13px;line-height:1.5;color:#333}
 </style>
@@ -77,8 +84,8 @@ const CALB='https://www.googleapis.com/calendar/v3/';
 const CAL=CALB+'calendars/primary/events';
 const evUrl=(cal,id)=>CALB+'calendars/'+encodeURIComponent(cal)+'/events'+(id?'/'+id:'');
 const AREAS=['Trabalho','Casa','Autocuidado','Maria Rita','Fé','Amor','Finanças','Estudo','Outro'];
-const TABS=[['hoje','☀️','Hoje'],['tarefas','✅','Tarefas'],['habitos','🔁','Hábitos'],['agenda','📅','Agenda'],['revisao','📊','Revisão'],['ajustes','⚙️','Ajustes']];
-const DEF={tasks:[],habits:[],gcal:[],gdel:[],cfg:{clientId:''},gtok:null};
+const TABS=[['hoje','☀️','Hoje'],['roda','🎡','Roda'],['tarefas','✅','Tarefas'],['habitos','🔁','Hábitos'],['agenda','📅','Agenda'],['revisao','📊','Revisão'],['ajustes','⚙️','Ajustes']];
+const DEF={tasks:[],habits:[],gcal:[],gdel:[],cfg:{clientId:''},gtok:null,diary:{},spend:[],hist:{}};
 let S=loadS();
 let tab='hoje';
 let tokenClient=null;
@@ -109,7 +116,7 @@ function render(){
   $('nav').innerHTML=TABS.map(([k,i,l])=>`<button class="${tab===k?'on':''}" onclick="go('${k}')"><span>${i}</span>${l}</button>`).join('');
   $('title').textContent=TABS.find(t=>t[0]===tab)[2];
   $('addBtn').style.display=['hoje','tarefas','habitos'].includes(tab)?'':'none';
-  ({hoje:vHoje,tarefas:vTarefas,habitos:vHabitos,agenda:vAgenda,revisao:vRevisao,ajustes:vAjustes})[tab]();
+  ({hoje:vHoje,roda:vRoda,tarefas:vTarefas,habitos:vHabitos,agenda:vAgenda,revisao:vRevisao,ajustes:vAjustes})[tab]();
 }
 function openNew(){tab==='habitos'?openHabit(null):openTask(null);}
 
@@ -202,7 +209,7 @@ function toggleTask(id){
   t.done=!t.done;t.doneAt=t.done?today():'';
   save();pushGcal(t);render();
 }
-function openTask(id){
+function openTask(id,presetArea){
   const ex=id?S.tasks.find(x=>x.id===id):null;
   if(ex&&ex.src==='b'){toast('Tarefa de um bloco da agenda: marque aqui; para editar, use o Google Agenda.');return;}
   if(ex&&ex.src==='g'){
@@ -211,7 +218,7 @@ function openTask(id){
       <div class="qa" style="margin-top:16px"><button class="btn" style="flex:1" onclick="closeM();render()">Fechar</button></div>`);
     return;
   }
-  const t=ex||{title:'',notes:'',prio:2,date:today(),time:'',area:''};
+  const t=ex||{title:'',notes:'',prio:2,date:today(),time:'',area:presetArea||''};
   sheet(`<h3>${id?'Editar tarefa':'Nova tarefa'}</h3>
     <label>O quê?</label><input id="f_title" value="${esc(t.title)}">
     <label>Notas</label><textarea id="f_notes" rows="2">${esc(t.notes)}</textarea>
@@ -302,13 +309,134 @@ function vHoje(){
   $('view').innerHTML=`
     <div class="meta" style="margin:6px 4px 0">${new Date().toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long'})}</div>
     ${connBanner()}
+    ${capBox()}
     ${allDay.length?'<h2>Dia inteiro</h2><div class="card">'+allDay.join('')+'</div>':''}
     <h2>Agenda do dia</h2><div class="card">${timed.map(x=>x.html).join('')||'<div class="empty">Nada com horário hoje.</div>'}</div>
     ${noTime.length?`<h2>Para hoje (sem horário)</h2><div class="card">${noTime.map(taskRow).join('')}</div>`:''}
     ${late.length?`<h2 style="color:var(--bad)">Atrasadas (${late.length})</h2><div class="card">${late.slice(0,8).map(taskRow).join('')}</div>`:''}
     ${tmr.length?`<h2>Amanhã (${tmr.length})</h2><div class="card">${tmr.map(taskRow).join('')}</div>`:''}
     ${wk.length?`<h2>Próxima semana (${wk.length})</h2><div class="card">${wk.map(taskRow).join('')}</div>`:''}
-    <h2>Hábitos de hoje</h2><div class="card">${S.habits.map(h=>habRow(h,t)).join('')||'<div class="empty">Nenhum hábito ainda (aba 🔁).</div>'}</div>`;
+    <h2>Hábitos de hoje</h2><div class="card">${S.habits.map(h=>habRow(h,t)).join('')||'<div class="empty">Nenhum hábito ainda (aba 🔁).</div>'}</div>
+    ${emptyAreas()}`;
+}
+
+/* ===================== RODA DA VIDA ===================== */
+const ICON={'Trabalho':'💼','Casa':'🏠','Autocuidado':'💆','Maria Rita':'👧','Fé':'🙏','Amor':'💕','Finanças':'💰','Estudo':'📚','Outro':'✨'};
+const AREA_RX=[['Casa',/casa|🏠/i],['Autocuidado',/autocuidado|💆/i],['Maria Rita',/maria\s*rita|👧/i],['Fé',/\bfé\b|🙏|igreja|missa|ora[çc]ão/i],['Amor',/amor|fam[ií]lia|amigos|💕/i],['Finanças',/finan[çc]|💰/i],['Estudo',/estud|aula|curso|📚/i],['Trabalho',/trabalho|💼/i]];
+/* Descobre a área pelo nome da agenda (primeiro) e depois pelo título do evento */
+function areaOf(cal,title){
+  const hit=s=>{for(const [a,rx] of AREA_RX)if(rx.test(s))return a;return '';};
+  if(/anivers|feriado/i.test(cal))return '';
+  return hit(cal)||hit(title)||'Trabalho';
+}
+let rPer='semana',rSel='Casa';
+const PERS={semana:['Semana',7],mes:['Mês',30],trim:['Trimestre',90],ano:['Ano',365]};
+const hm=min=>{min=Math.round(min);const h=Math.floor(min/60),m=min%60;return h?(m?h+' h '+m:h+' h'):m+' min';};
+function setPer(p){rPer=p;render();}
+function selArea(a){rSel=a;render();}
+/* números de uma área num período [de, ate] */
+function areaStats(a,de,ate){
+  let min=0,done=0,hab=0,gasto=0,notas=0;
+  Object.keys(S.hist).forEach(d=>{if(d>=de&&d<=ate)min+=(S.hist[d][a]||0);});
+  S.tasks.forEach(x=>{if(x.done&&x.area===a&&x.doneAt>=de&&x.doneAt<=ate)done++;});
+  S.habits.forEach(h=>{if(h.area===a)Object.keys(h.log).forEach(d=>{if(d>=de&&d<=ate)hab++;});});
+  S.spend.forEach(g=>{if(g.area===a&&g.date>=de&&g.date<=ate)gasto+=g.v;});
+  Object.keys(S.diary).forEach(d=>{if(d>=de&&d<=ate&&(S.diary[d].areas||[]).includes(a))notas++;});
+  return {min,done,hab,gasto,notas};
+}
+const perRange=(n,off)=>{const ate=addDays(today(),-n*(off||0)),de=addDays(ate,-(n-1));return [de,ate];};
+function presence(a,n,off){const [de,ate]=perRange(n,off);const s=areaStats(a,de,ate);return s.min/60+s.done*0.5+s.hab*0.25;}
+function vRoda(){
+  const n=PERS[rPer][1];
+  const vals=AREAS.map(a=>presence(a,n));
+  const mx=Math.max(...vals,1);
+  const pos=AREAS.map((a,i)=>{const ang=(-90+i*360/AREAS.length)*Math.PI/180;return [50+38*Math.cos(ang),50+38*Math.sin(ang)];});
+  const bubs=AREAS.map((a,i)=>{
+    const f=vals[i]>0?Math.max(12,Math.round(vals[i]/mx*100)):0,sel=a===rSel;
+    return `<div class="bw" style="left:${pos[i][0]}%;top:${pos[i][1]}%"><button class="bub" style="--f:${f}%;${sel?'transform:scale(1.18);border-color:#4f86f0;':''}" onclick="selArea('${a}')">${ICON[a]}</button><div class="bl"${sel?' style="color:var(--ink);font-weight:600"':''}>${a}</div></div>`;
+  }).join('');
+  const [de,ate]=perRange(n);const st=areaStats(rSel,de,ate);
+  const nxt=S.gcal.filter(e=>e.area===rSel&&(e.date>today()||(e.date===today()&&!e.allDay&&e.time>=new Date().toTimeString().slice(0,5)))).sort((a,b)=>(a.date+(a.time||'')).localeCompare(b.date+(b.time||'')))[0];
+  const nm=(S.cfg&&S.cfg.nome)||'Eu';
+  $('view').innerHTML=`<div class="seg">${Object.entries(PERS).map(([k,[l]])=>`<button class="${rPer===k?'on':''}" onclick="setPer('${k}')">${l}</button>`).join('')}</div>
+    <div class="wheel"><div class="ctr">${esc(nm)}</div>${bubs}</div>
+    <div class="card cardx" style="text-align:center">
+      <div style="font-family:Georgia,serif;font-size:22px">${ICON[rSel]} ${rSel}</div>
+      <div class="meta">${st.min?'Presente '+hm(st.min)+' · ':''}${st.done} tarefa(s) feita(s)${st.hab?' · '+st.hab+' hábito(s)':''} ${rPer==='semana'?'nesta semana':'neste período'}</div>
+      ${nxt?`<div class="meta" style="margin-top:4px">Próximo: ${esc(nxt.title)}, ${dayLabel(nxt.date)}${nxt.time?' às '+nxt.time:''}</div>`:''}
+      <div class="qa" style="margin-top:10px"><button class="btn" style="flex:1" onclick="openArea('${rSel}')">Abrir ${rSel}</button></div>
+    </div>
+    <p class="meta" style="text-align:center">A água mostra quanto tempo e quantas tarefas cada área teve. Não existe nota geral: cada área conta o que é dela. O histórico começa quando você sincroniza a agenda.</p>`;
+}
+function openArea(a){
+  const n=PERS[rPer][1],[de,ate]=perRange(n),[pde,pate]=perRange(n,1);
+  const cur=areaStats(a,de,ate),prev=areaStats(a,pde,pate);
+  // 7 colunas do período atual, com a marca do período anterior
+  const step=Math.max(1,Math.round(n/7)),cols=[];
+  for(let i=0;i<7;i++){const d1=addDays(de,i*step),d2=i===6?ate:addDays(d1,step-1);const c=areaStats(a,d1,d2),p=areaStats(a,addDays(pde,i*step),i===6?pate:addDays(pde,i*step+step-1));cols.push([c.min/60+c.done*.5,p.min/60+p.done*.5]);}
+  const cm=Math.max(...cols.flat(),1);
+  const bars=`<div class="bars">${cols.map(([c,p])=>`<i style="height:${Math.max(3,c/cm*100)}%;position:relative"><b style="position:absolute;left:0;right:0;bottom:${p/cm*100}%;border-top:2px solid #1d2b5e"></b></i>`).join('')}</div>`;
+  let cmp='';
+  if(prev.min>0){const d=Math.round((cur.min-prev.min)/prev.min*100);cmp=`<div class="meta">${d<0?'↓ '+(-d)+'% a menos':'↑ '+d+'% a mais'} que no período anterior (traço escuro)</div>`;}
+  const ab=S.tasks.filter(x=>!x.done&&x.area===a).sort(byPrio).slice(0,8);
+  const ev=S.gcal.filter(e=>e.area===a&&e.date>=today()).sort((x,y)=>(x.date+(x.time||'')).localeCompare(y.date+(y.time||''))).slice(0,5);
+  sheet(`<h3>${ICON[a]} ${a}</h3>
+    <div class="seg">${Object.entries(PERS).map(([k,[l]])=>`<button class="${rPer===k?'on':''}" onclick="rPer='${k}';openArea('${a}');render()">${l}</button>`).join('')}</div>
+    <div style="font-family:Georgia,serif;font-size:26px;margin-top:8px">${cur.min?hm(cur.min):'0 h'} <span class="meta">de tempo marcado</span></div>${cmp}${bars}
+    <div class="card"><div class="row"><div class="grow">✅ Tarefas feitas</div><b>${cur.done}</b><span class="meta">&nbsp;antes: ${prev.done}</span></div>
+    <div class="row"><div class="grow">🔁 Hábitos feitos</div><b>${cur.hab}</b><span class="meta">&nbsp;antes: ${prev.hab}</span></div>
+    ${a==='Finanças'||cur.gasto?`<div class="row"><div class="grow">💸 Gastos lançados</div><b>R$ ${cur.gasto.toFixed(2).replace('.',',')}</b></div>`:''}
+    <div class="row"><div class="grow">📝 Páginas do diário</div><b>${cur.notas}</b></div></div>
+    ${ev.length?'<h2>Próximos na agenda</h2><div class="card">'+ev.map(e=>`<div class="row"><div class="tl">${e.time||'dia'}</div><div class="grow gev"><div class="t">${esc(e.title)}</div><div class="meta">${dayLabel(e.date)}</div></div></div>`).join('')+'</div>':''}
+    <h2>Tarefas abertas</h2><div class="card">${ab.map(taskRow).join('')||'<div class="empty">Nada aberto aqui.</div>'}</div>
+    <div class="qa" style="margin-top:12px"><button class="btn" style="flex:1" onclick="openTask(null,'${a}')">+ Tarefa em ${a}</button><button class="ghost" onclick="closeM()">Fechar</button></div>`);
+}
+
+/* ===================== DIÁRIO E GASTOS ===================== */
+let dWho='Só eu';
+function openDiary(){
+  const d=today(),cur=S.diary[d]||{text:'',who:'Só eu',areas:[]};dWho=cur.who||'Só eu';
+  sheet(`<h3>${new Date().toLocaleDateString('pt-BR',{weekday:'long',day:'numeric'})} · A página de hoje</h3>
+    <label>Como está sendo o dia?</label><textarea id="d_text" rows="5">${esc(cur.text)}</textarea>
+    <label>Com quem?</label><div class="seg" id="d_who">${['Só eu','Nós dois','Família'].map(w=>`<button class="${w===dWho?'on':''}" onclick="dWho='${w}';[...document.querySelectorAll('#d_who button')].forEach(b=>b.classList.toggle('on',b.textContent==='${w}'))">${w}</button>`).join('')}</div>
+    <label>Sobre quais áreas? (opcional)</label><div class="seg" id="d_ar" style="flex-wrap:wrap">${AREAS.map(a=>`<button class="${(cur.areas||[]).includes(a)?'on':''}" onclick="this.classList.toggle('on')">${a}</button>`).join('')}</div>
+    <div class="qa" style="margin-top:16px"><button class="btn" style="flex:1" onclick="saveDiary()">Guardar</button><button class="ghost" onclick="closeM()">Cancelar</button></div>`);
+}
+function saveDiary(){
+  const text=$('d_text').value.trim();
+  if(!text){delete S.diary[today()];}
+  else S.diary[today()]={text,who:dWho,areas:[...document.querySelectorAll('#d_ar button.on')].map(b=>b.textContent)};
+  save();closeM();render();toast('Página guardada');
+}
+function openSpend(){
+  sheet(`<h3>Lançar gasto</h3>
+    <label>Quanto? (R$)</label><input id="g_v" inputmode="decimal" placeholder="0,00">
+    <label>Com o quê?</label><input id="g_w" placeholder="Ex.: mercado, farmácia">
+    <label>Área</label><select id="g_a">${AREAS.map(a=>`<option ${a==='Finanças'?'selected':''}>${a}</option>`).join('')}</select>
+    <div class="qa" style="margin-top:16px"><button class="btn" style="flex:1" onclick="saveSpend()">Guardar</button><button class="ghost" onclick="closeM()">Cancelar</button></div>`);
+}
+function saveSpend(){
+  const v=parseFloat(String($('g_v').value).replace(/\./g,'').replace(',','.'));
+  if(!(v>0)){toast('Digite o valor');return;}
+  S.spend.push({id:uid(),date:today(),v,what:$('g_w').value.trim(),area:$('g_a').value});
+  save();closeM();render();toast('Gasto lançado');
+}
+function capture(){
+  const i=$('cap');const title=i.value.trim();if(!title)return;
+  S.tasks.push({id:uid(),title,notes:'',prio:2,date:today(),time:'',area:'',done:false,doneAt:'',gcalId:'',gsync:'',createdAt:today()});
+  save();pushGcal(S.tasks[S.tasks.length-1]);render();toast('Tarefa criada para hoje');
+}
+function capBox(){
+  return `<div class="card cardx"><div class="qa"><input id="cap" placeholder="O que vamos resolver?" onkeydown="if(event.key==='Enter')capture()"><button class="btn" onclick="capture()">➤</button></div>
+    <div class="seg"><button onclick="openTask(null)">Tarefa</button><button onclick="openHabit(null)">Hábito</button><button onclick="openDiary()">Escrever</button><button onclick="openSpend()">Gasto</button></div></div>`;
+}
+function emptyAreas(){
+  const t=today();
+  const busy=new Set();
+  S.gcal.filter(e=>e.date===t).forEach(e=>busy.add(e.area));
+  S.tasks.filter(x=>!x.done&&x.date===t).forEach(x=>busy.add(x.area));
+  const free=AREAS.filter(a=>a!=='Outro'&&!busy.has(a));
+  return free.length?`<h2>Sem nada marcado hoje</h2><div class="card cardx"><div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:center">${free.map(a=>`<div class="bw" style="position:static;transform:none"><button class="bub" style="--f:0%;width:50px;height:50px;font-size:22px" onclick="openArea('${a}')">${ICON[a]}</button><div class="bl">${a}</div></div>`).join('')}</div></div>`:'';
 }
 
 /* ===================== AGENDA (14 dias) ===================== */
@@ -343,6 +471,9 @@ function vRevisao(){
       <div class="row"><div class="grow">📝 Abertas no total</div><b>${open}</b></div>
       <div class="row" style="display:block"><div>🔁 Hábitos feitos: <b>${pct}%</b></div><div class="bar" style="margin-top:6px"><i style="width:${pct}%"></i></div></div>
     </div>
+    <h2>Diário e gastos</h2>
+    <div class="card">${Object.keys(S.diary).sort().reverse().slice(0,5).map(d=>`<div class="row"><div class="tl">${dayLabel(d)}</div><div class="grow"><div class="t">${esc(S.diary[d].text.slice(0,90))}</div><div class="meta">${esc(S.diary[d].who||'')}</div></div></div>`).join('')||'<div class="empty">Nenhuma página escrita ainda (botão Escrever, na aba Hoje).</div>'}
+    <div class="row"><div class="grow">💸 Gastos nos últimos 30 dias</div><b>R$ ${S.spend.filter(g=>g.date>=addDays(t,-29)).reduce((s,g)=>s+g.v,0).toFixed(2).replace('.',',')}</b></div></div>
     <h2>Prioridades P1 abertas</h2><div class="card">${p1.map(taskRow).join('')||'<div class="empty">Nenhuma P1 aberta 👏</div>'}</div>`;
 }
 
@@ -403,7 +534,7 @@ async function gFetch(url,opts={}){
 async function syncCal(manual){
   if(!navigator.onLine){if(manual)toast('Sem internet agora');return;}
   if(!tokenOK()){if(manual)connectG();return;}
-  const min=new Date();min.setDate(min.getDate()-1);
+  const min=new Date();min.setDate(min.getDate()-35);
   const max=new Date();max.setDate(max.getDate()+30);
   const q=`?singleEvents=true&orderBy=startTime&maxResults=500&timeMin=${encodeURIComponent(min.toISOString())}&timeMax=${encodeURIComponent(max.toISOString())}`;
   // Lê TODAS as agendas (Trabalho, Casa, Autocuidado, Maria Rita…), não só a principal
@@ -413,18 +544,22 @@ async function syncCal(manual){
   if(rc.ok){const jc=await rc.json();if((jc.items||[]).length)cals=jc.items.filter(c=>c.selected!==false);}
   const all=[];
   for(const c of cals){
-    const r=await gFetch(evUrl(c.id)+q);
-    if(!r)return;
-    if(!r.ok)continue;
-    const j=await r.json();
-    (j.items||[]).forEach(e=>{e._cal=c.id;e._calName=c.summaryOverride||c.summary||'';all.push(e);});
+    let pt='',pages=0;
+    do{
+      const r=await gFetch(evUrl(c.id)+q+(pt?'&pageToken='+encodeURIComponent(pt):''));
+      if(!r)return;
+      if(!r.ok)break;
+      const j=await r.json();
+      (j.items||[]).forEach(e=>{e._cal=c.id;e._calName=c.summaryOverride||c.summary||'';all.push(e);});
+      pt=j.nextPageToken||'';pages++;
+    }while(pt&&pages<6);
   }
   S.gcal=all.filter(e=>e.status!=='cancelled'&&e.start).map(e=>{
     const allDay=!!e.start.date;
     const dt=new Date(e.start.dateTime||(e.start.date+'T00:00:00'));
     const sum=e.summary||'(sem título)';
     const checklist=/^[☐✅]/.test(sum);
-    return {id:e.id,title:checklist?sum.replace(/^[☐✅]\s*/,''):sum,checklist,done:/^✅/.test(sum),desc:(checklist||/[☐✅]/.test(e.description||''))?plainDesc(e.description):'',raw:(checklist||/[☐✅]/.test(e.description||''))?(e.description||''):'',cal:e._cal,calName:e._calName,loc:e.location||'',allDay,date:allDay?e.start.date:fmt(dt),time:allDay?'':String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0')};
+    return {id:e.id,title:checklist?sum.replace(/^[☐✅]\s*/,''):sum,checklist,done:/^✅/.test(sum),desc:(checklist||/[☐✅]/.test(e.description||''))?plainDesc(e.description):'',raw:(checklist||/[☐✅]/.test(e.description||''))?(e.description||''):'',cal:e._cal,calName:e._calName,dur:(allDay||!e.end||!e.end.dateTime)?0:Math.max(0,Math.round((new Date(e.end.dateTime)-dt)/60000)),area:areaOf(e._calName||'',sum),loc:e.location||'',allDay,date:allDay?e.start.date:fmt(dt),time:allDay?'':String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0')};
   });
   // Eventos da agenda que começam com ☐ ou ✅ viram tarefas no app
   const appIds=new Set(S.tasks.filter(x=>x.src!=='g'&&x.src!=='b'&&x.gcalId).map(x=>x.gcalId));
@@ -433,7 +568,7 @@ async function syncCal(manual){
   // Tarefas dentro dos blocos (Trabalho, Casa, Autocuidado…): linhas ☐/✅ na descrição de qualquer evento
   const oldB={};S.tasks.filter(x=>x.src==='b').forEach(x=>{oldB[x.id]=x;});
   const bt=[];
-  S.gcal.filter(e=>!e.checklist&&e.raw&&!appIds.has(e.id)).forEach(e=>{
+  S.gcal.filter(e=>!e.checklist&&e.raw&&!appIds.has(e.id)&&e.date>=addDays(today(),-1)).forEach(e=>{
     const noDate=/Pend[êe]ncias/i.test(e.title);
     parseSubs(e.desc).forEach((s,n)=>{
       const id='b'+e.id+'_'+n,o=oldB[id],keep=!!(o&&o.gsync==='pending');
@@ -441,6 +576,10 @@ async function syncCal(manual){
     });
   });
   S.tasks=S.tasks.filter(x=>x.src!=='g'&&x.src!=='b').concat(gt,bt);
+  // Histórico de horas por área (alimenta a Roda); recalcula os últimos 35 dias e guarda o resto
+  const tdy=today(),hfrom=addDays(tdy,-35);
+  Object.keys(S.hist).forEach(d=>{if(d>=hfrom&&d<=tdy)delete S.hist[d];});
+  S.gcal.forEach(e=>{if(!e.dur||!e.area||e.date>tdy||e.date<hfrom)return;const h=S.hist[e.date]=S.hist[e.date]||{};h[e.area]=(h[e.area]||0)+e.dur;});
   save();
   await flushPending();
   render();

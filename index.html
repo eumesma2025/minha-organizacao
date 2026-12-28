@@ -484,7 +484,7 @@ function openTask(id,presetArea){
     ${isG?descBox(ex):''}
     <div style="display:flex;gap:8px"><div style="flex:1.4"><label>Dia (vazio = sem data)</label><input type="date" id="f_date" value="${t.date||''}"></div><div style="flex:1"><label>Hora (opcional)</label><input type="time" id="f_time" value="${t.time||''}"></div></div>
     ${isB?'<p class="meta">Se mudar o dia ou a hora, a tarefa sai do bloco e vira um evento próprio na agenda. A repetição de um bloco é a do próprio evento, no Google.</p>':repHtml(ruleOf(t),t.date)}
-    ${isG&&ex.rec?`<label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" id="f_all" style="width:auto"> Mudar título e hora em todas as repetições</label><p class="meta">Sem marcar, título, dia e hora mudam só desta vez. A repetição sempre vale para todas.</p>`:''}
+    ${isG&&ex.rec?scopeHtml('f_sc'):''}
     <div style="display:flex;gap:8px"><div style="flex:1"><label>Prioridade</label><select id="f_prio"><option value="1">P1 · urgente</option><option value="2">P2 · importante</option><option value="3">P3 · quando der</option></select></div>
     <div style="flex:1"><label>Área</label><select id="f_area"><option value="">—</option>${AREAS.map(a=>`<option ${a===t.area?'selected':''}>${a}</option>`).join('')}</select></div></div>
     ${!(ex&&ex.src)&&cals.length?`<label>Agenda do Google onde marcar (quando tiver dia)</label><select id="f_cal">${cals.map(c=>`<option value="${esc(c.id)}" ${(t.cal?c.id===t.cal:c.primary&&c.acct===((S.accts[0]||{}).id))?'selected':''}>${esc(c.name)}${S.accts.length>1?' · '+esc(c.acct||''):''}</option>`).join('')}</select>`:''}
@@ -500,6 +500,93 @@ function blockPatch(t,ev,rep){
   ev.raw=mapLines(ev.raw,(L,i)=>i===n?(rep?{...L,...rep}:null):L);ev.desc=plainDesc(ev.raw);
   if(!rep)S.tasks.filter(x=>x.src==='b'&&x.gcalId===t.gcalId&&x.idx>n).forEach(x=>x.idx--);
   S.gq.push({cal:t.cal||'primary',id:t.gcalId,body:{description:ev.raw}});save();flushPending();
+}
+/* ---- Repetição como no Google: mudar ou apagar "só neste dia", "neste e nos próximos" ou "em todos" ---- */
+const SCL={one:'só neste dia',next:'neste e nos próximos',all:'em todos'};
+function scopeHtml(id){return `<label>🔁 Esta tarefa se repete. Mudar:</label><select id="${id}"><option value="one">Só neste dia</option><option value="next">Neste e nos próximos</option><option value="all">Em todos</option></select>`;}
+const dayDiff=(a,b)=>Math.round((new Date(b+'T12:00:00')-new Date(a+'T12:00:00'))/864e5);
+const stripEnd=l=>String(l||'').replace(/;(UNTIL|COUNT)=[^;]*/gi,'');
+function shiftByDay(line,delta){
+  if(!delta||!/BYDAY=/i.test(line||''))return line;
+  return line.replace(/BYDAY=([^;]*)/i,(x,v)=>'BYDAY='+v.split(',').map(k=>{const m=k.match(/^([-+\d]*)([A-Z]{2})$/);if(!m)return k;const i=WDK.indexOf(m[2]);return m[1]+WDK[((i+delta)%7+7)%7];}).join(','));
+}
+// Fim da série antiga: logo antes deste dia
+function untilBefore(d,t,ad){
+  if(ad)return addDays(d,-1).replace(/-/g,'');
+  const x=new Date(`${d}T${t||'00:00'}:00`);x.setSeconds(x.getSeconds()-1);
+  return x.toISOString().replace(/[-:]/g,'').replace(/\.\d+/,'');
+}
+function masterDate(e){const m=S.rec[e.rec]||{};return m.start?(m.start.dateTime||m.start.date||'').slice(0,10):'';}
+/* e = a vez (do Google) que você abriu · sc = one/next/all · c = o que mudou */
+function seriesOps(e,sc,c){
+  const ad0=!!e.allDay||!e.time;
+  const ch=Object.assign({title:e.title,done:!!e.done,date:e.date,time:e.time||'',allDay:ad0,dur:e.dur||60},c);
+  if(ch.allDay)ch.time='';
+  const old=(S.rec[e.rec]||{}).r||[],oldLine=old.find(x=>/^RRULE:/i.test(x))||'',rest=old.filter(x=>!/^RRULE:/i.test(x));
+  const plain=e.plain0!=null?e.plain0:!e.checklist;
+  const moved=ch.date!==e.date||ch.time!==(e.time||'')||ch.allDay!==ad0||(!ch.allDay&&ch.dur!==(e.dur||60));
+  const md=masterDate(e),delta=dayDiff(e.date,ch.date);
+  if(sc==='next'&&(!oldLine||(md&&md>=e.date)))sc='all';   // é a primeira vez: igual a "em todos"
+  if(sc==='one'){
+    const b={};
+    if(ch.title!==e.title||ch.done!==!!e.done)b.summary=gSum(ch.done,ch.title,plain);
+    if(moved)Object.assign(b,timeBody(ch.date,ch.time,ch.dur));
+    if(ch.note!==undefined)b.description=ch.note;
+    if(Object.keys(b).length)S.gq.push({cal:e.cal,id:e.id,body:b});
+    if(ch.rule!==undefined){const r=ch.rule?[ch.rule,...rest]:[];S.gq.push({cal:e.cal,id:e.rec,body:{recurrence:r}});if(S.rec[e.rec])S.rec[e.rec].r=r;}
+    Object.assign(e,{title:ch.title,done:ch.done,sum:gSum(ch.done,ch.title,plain),date:ch.date,endDate:ch.date,time:ch.time,allDay:ch.allDay,dur:ch.dur});
+    if(ch.note!==undefined){e.note=ch.note.trim();e.full=ch.note;}
+    return sc;
+  }
+  let line=ch.rule!==undefined?ch.rule:oldLine;
+  if(ch.rule===undefined&&delta)line=shiftByDay(line,delta);
+  const sum=gSum(false,ch.title,plain);
+  if(sc==='all'){
+    const b={};
+    if(ch.title!==e.title)b.summary=sum;
+    if(ch.note!==undefined)b.description=ch.note;
+    if(moved&&md)Object.assign(b,timeBody(addDays(md,delta),ch.time,ch.dur));
+    if(line!==oldLine||b.start)b.recurrence=line?[line,...rest]:[];
+    if(Object.keys(b).length)S.gq.push({cal:e.cal,id:e.rec,body:b});
+    if(ch.done!==!!e.done)S.gq.push({cal:e.cal,id:e.id,body:{summary:gSum(ch.done,ch.title,plain)}});
+    if(S.rec[e.rec]&&b.recurrence)S.rec[e.rec].r=b.recurrence;
+    return sc;
+  }
+  // "Neste e nos próximos": a série antiga termina antes deste dia e começa uma nova a partir dele
+  const cut=stripEnd(oldLine)+';UNTIL='+untilBefore(e.date,e.time,ad0);
+  S.gq.push({cal:e.cal,id:e.rec,body:{recurrence:[cut,...rest]}});
+  const nb=Object.assign({summary:sum,description:ch.note!==undefined?ch.note:(e.full||'')},timeBody(ch.date,ch.time,ch.dur));
+  if(line)nb.recurrence=[line];
+  S.gq.push({cal:e.cal,body:nb,method:'POST'});
+  if(S.rec[e.rec])S.rec[e.rec].r=[cut,...rest];
+  S.gcal=S.gcal.filter(x=>!(x.rec===e.rec&&x.date>=e.date));
+  return sc;
+}
+function delSeries(e,sc){
+  const md=masterDate(e),old=(S.rec[e.rec]||{}).r||[],oldLine=old.find(x=>/^RRULE:/i.test(x))||'',rest=old.filter(x=>!/^RRULE:/i.test(x));
+  if(sc==='next'&&(!oldLine||(md&&md>=e.date)))sc='all';
+  if(sc==='one'){S.gdel.push({cal:e.cal,id:e.id});S.gcal=S.gcal.filter(x=>x!==e);}
+  else if(sc==='all'){S.gdel.push({cal:e.cal,id:e.rec});S.gcal=S.gcal.filter(x=>x.rec!==e.rec);}
+  else{S.gq.push({cal:e.cal,id:e.rec,body:{recurrence:[stripEnd(oldLine)+';UNTIL='+untilBefore(e.date,e.time,!!e.allDay||!e.time),...rest]}});S.gcal=S.gcal.filter(x=>!(x.rec===e.rec&&x.date>=e.date));}
+  return sc;
+}
+function afterSeries(msg){buildFromGcal();save();closeM();render();toast(msg);flushPending().then(()=>syncCal(false));}
+function delRecAsk(i){
+  const e=S.gcal[i];if(!e)return;
+  sheet(`<h3>Apagar tarefa que se repete</h3><p class="meta">${esc(e.title)} · ${dayLabel(e.date)}</p>
+    <div style="display:flex;flex-direction:column;gap:8px">
+    <button class="btn" onclick="delRecDo(${i},'one')">Só neste dia</button>
+    <button class="ghost" onclick="delRecDo(${i},'next')">Neste e nos próximos</button>
+    <button class="danger" onclick="delRecDo(${i},'all')">Em todos</button>
+    <button class="ghost" onclick="closeM()">Cancelar</button></div>`);
+}
+function delRecDo(i,sc){
+  const e=S.gcal[i];if(!e)return;
+  if(sc!=='one'&&!confirm('Apagar '+SCL[sc]+'? Isso não vai para a lixeira.'))return;
+  const t=S.tasks.find(x=>x.src==='g'&&x.gcalId===e.id);
+  if(sc==='one'&&t)toTrash('task',JSON.parse(JSON.stringify(t)));
+  const r=delSeries(e,sc);
+  afterSeries('Apagada '+SCL[r]+(r==='one'?' (está na lixeira)':''));
 }
 function saveTask(id){
   const title=$('f_title').value.trim();
@@ -527,6 +614,14 @@ function saveTask(id){
     if(!d.date){toast('Tarefa da agenda precisa de um dia. Para tirar a data, apague e crie de novo.');return;}
     const ev=S.gcal.find(e=>e.id===t.gcalId),dur=(ev&&ev.dur)||60;
     const old=ruleOf(t),oldLine=old.find(x=>/^RRULE:/i.test(x))||'';
+    if(t.rec&&ev){
+      const sc=$('f_sc')?$('f_sc').value:'one';
+      const ch={title,done:t.done,date:d.date,time:d.time,allDay:!d.time,dur};
+      if(rule!==oldLine)ch.rule=rule;
+      S.meta['r:'+t.rec]={prio:d.prio,area:d.area};S.meta[t.id]={prio:d.prio,area:d.area};
+      const r=seriesOps(ev,sc,ch);
+      afterSeries('Salvo ✅ ('+SCL[r]+')');return;
+    }
     let later=false;
     if(rule!==oldLine){
       const mid=t.rec||t.gcalId,rest=old.filter(x=>!/^RRULE:/i.test(x));
@@ -554,6 +649,7 @@ function saveTask(id){
 function delTask(id){
   const t=S.tasks.find(x=>x.id===id);if(!t)return;
   const rec=t.src==='g'&&t.rec;
+  if(rec){const ev=evOfTask(t);if(ev){delRecAsk(S.gcal.indexOf(ev));return;}}
   if(!confirm('Mandar esta tarefa para a lixeira?'+(rec?' Sai do Google Agenda só esta vez (as outras repetições continuam).':(t.src||t.gcalId?' Ela também sai do Google Agenda.':''))))return;
   if(t.src==='b'){const ev=S.gcal.find(e=>e.id===t.gcalId);if(!ev||!gSafe(ev.raw,parseSubs(ev.desc).length))return;blockPatch(t,ev,null);}
   else if(t.gcalId)S.gdel.push({cal:t.cal||'primary',id:t.gcalId});
@@ -831,6 +927,7 @@ function pickDay(id){
   const t=S.tasks.find(x=>x.id===id);if(!t)return;
   sheet(`<h3>Mudar de dia</h3><p class="meta">${esc(t.title)}</p>${dayBtns(`(d=>rescheduleTask('${id}',d))`)}
     <label>Ou escolha o dia</label><input type="date" id="pd" value="${t.date||today()}">
+    ${t.src==='g'&&t.rec?scopeHtml('pd_sc').replace('Mudar:','Mudar de dia:')+'<p class="meta">Escolha isto antes de tocar no dia.</p>':''}
     <div class="qa" style="margin-top:14px"><button class="btn" style="flex:1" onclick="rescheduleTask('${id}',$('pd').value)">Mover</button>${t.src==='g'?'':`<button class="ghost" onclick="rescheduleTask('${id}','')">Sem data</button>`}<button class="ghost" onclick="closeM()">Cancelar</button></div>`);
 }
 function rescheduleTask(id,d){
@@ -843,6 +940,8 @@ function rescheduleTask(id,d){
   }else if(t.src==='g'){
     if(!d){toast('Tarefa da agenda precisa de um dia');return;}
     if(!calW(t.cal)){toast('Esta agenda é só de leitura no Google');return;}
+    const sc=$('pd_sc')?$('pd_sc').value:'one',ev0=evOfTask(t);
+    if(t.rec&&ev0&&sc!=='one'){const r=seriesOps(ev0,sc,{date:d});selId=null;afterSeries('Movida para '+dayLabel(d)+' ('+SCL[r]+') ✅');return;}
     t.date=d;t.gfull=true;const ev=S.gcal.find(e=>e.id===t.gcalId);if(ev){ev.date=d;ev.endDate=d;}
     save();pushGcal(t);
   }else{t.date=d;if(!d)t.time='';save();pushGcal(t);}
@@ -929,10 +1028,19 @@ function editEv(i){
     <label>Descrição</label><textarea id="v_n" rows="6">${esc(e.note||'')}</textarea>
     ${fmtEl?'<p class="meta">Se você mudar a descrição, negrito e links dela viram texto simples.</p>':''}
     ${e.rec&&!S.rec[e.rec]?'<p class="meta" id="v_recwait">🔁 Este evento se repete. Buscando a regra no Google…</p>':repHtml(e.rec?(S.rec[e.rec].r||[]):[],e.date)}
-    ${e.rec?`<label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" id="v_all" style="width:auto"> Mudar nome, hora e descrição em todas as repetições</label><p class="meta">Sem marcar, nome, dia, hora e descrição mudam só desta vez. A repetição sempre vale para todas.</p>`:''}
+    ${e.rec?scopeHtml('v_sc'):''}
     <p class="meta">📅 ${esc((calOf(e.cal)||{}).name||e.calName||'')}</p>
-    <div class="qa" style="margin-top:14px"><button class="btn" style="flex:1" id="v_save" onclick="saveEv(${i})">Salvar</button>${e.link?`<a class="ghost" style="text-align:center;text-decoration:none" href="${esc(e.link)}" target="_blank" rel="noopener">Abrir no Google</a>`:''}<button class="ghost" onclick="closeM()">Cancelar</button></div>`);
+    <div class="qa" style="margin-top:14px"><button class="btn" style="flex:1" id="v_save" onclick="saveEv(${i})">Salvar</button><button class="danger" onclick="delEv(${i})">🗑</button>${e.link?`<a class="ghost" style="text-align:center;text-decoration:none" href="${esc(e.link)}" target="_blank" rel="noopener">Abrir no Google</a>`:''}<button class="ghost" onclick="closeM()">Cancelar</button></div>`);
   repUI();loadRec(i);
+}
+function delEv(i){
+  const e=S.gcal[i];if(!e)return;
+  if(e.rec)return delRecAsk(i);
+  if(!confirm('Apagar este evento? Ele sai do Google Agenda e vai para a lixeira do app.'))return;
+  const t=S.tasks.find(x=>x.src==='g'&&x.gcalId===e.id);
+  toTrash('task',t?JSON.parse(JSON.stringify(t)):{title:e.title,date:e.date,time:e.time,notes:e.note||'',done:!!e.done,cal:e.cal,prio:2});
+  S.gdel.push({cal:e.cal,id:e.id});S.gcal=S.gcal.filter(x=>x!==e);
+  afterSeries('Apagado (está na lixeira)');
 }
 // Busca a regra de repetição no Google quando ainda não temos
 async function loadRec(i){
@@ -950,6 +1058,17 @@ function saveEv(i){
   const ti=$('v_t').value.trim(),d=$('v_d').value;
   if(!ti||!d){toast('Preencha o nome e o dia');return;}
   const done=$('v_done').checked,ad=$('v_ad').checked,s=$('v_s').value||'09:00',en=$('v_e').value,note=$('v_n').value;
+  if(e.rec){
+    const sc=$('v_sc')?$('v_sc').value:'one';
+    const dur=ad?0:Math.max(15,en&&en>s?mins(en)-mins(s):(e.dur||60));
+    const old=(S.rec[e.rec]||{}).r||[],oldLine=old.find(x=>/^RRULE:/i.test(x))||'';
+    const ch={title:ti,done,date:d,time:ad?'':s,allDay:ad,dur};
+    if(note.trim()!==(e.note||'').trim())ch.note=note;
+    if(hadRep&&rule!==oldLine)ch.rule=rule;
+    localDone(e.id,false);
+    const r=seriesOps(e,sc,ch);
+    afterSeries('Salvo ✅ ('+SCL[r]+')');return;
+  }
   const body={};
   if(e.plain0==null)e.plain0=!e.checklist;
   if(ti!==e.title||done!==!!e.done){e.title=ti;e.done=done;e.sum=gSum(done,ti,e.plain0);e.checklist=done||!e.plain0;body.summary=e.sum;}
@@ -1002,7 +1121,9 @@ function openEvent(){
     <div id="e_hrs" style="display:flex;gap:8px"><div style="flex:1"><label>Início</label><input type="time" id="e_s" value="09:00"></div><div style="flex:1"><label>Fim</label><input type="time" id="e_e" value="10:00"></div></div>
     <label>Agenda</label><select id="e_c">${cals.map(c=>`<option value="${esc(c.id)}" ${c.primary&&c.acct===((S.accts[0]||{}).id)?'selected':''}>${esc(c.name)}${S.accts.length>1?' · '+esc(c.acct||''):''}</option>`).join('')}</select>
     <label>Descrição (opcional)</label><textarea id="e_n" rows="2"></textarea>
+    ${repHtml([],agD||today())}
     <div class="qa" style="margin-top:14px"><button class="btn" style="flex:1" onclick="saveEvent()">Salvar</button><button class="ghost" onclick="closeM()">Cancelar</button></div>`);
+  repUI();
 }
 async function saveEvent(){
   const ti=$('e_t').value.trim(),d=$('e_d').value;
@@ -1010,7 +1131,8 @@ async function saveEvent(){
   const s=$('e_s').value||'09:00',e=$('e_e').value;
   const dur=$('e_ad').checked?0:Math.max(15,e&&e>s?mins(e)-mins(s):60);
   const body=Object.assign({summary:ti,description:$('e_n').value},timeBody(d,$('e_ad').checked?'':s,dur));
-  const cal=$('e_c').value;
+  const cal=$('e_c').value,rule=readRep(d,!$('e_ad').checked);
+  if(rule)body.recurrence=[rule];
   closeM();
   if(!navigator.onLine||!tokenOK(acctOf(cal))){S.gq.push({cal,body,method:'POST'});save();toast('Guardado. Vai para o Google quando houver internet.');return;}
   const r=await gFetch(evUrl(cal),{method:'POST',body:JSON.stringify(body)},acctOf(cal));

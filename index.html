@@ -99,7 +99,7 @@ h2.sec{cursor:pointer;user-select:none;-webkit-user-select:none}
 <header><span id="title">Hoje</span><span><button class="ghost" id="trashBtn" onclick="tFilter='lixeira';go('tarefas')">🗑 Lixeira</button> <button class="ghost" id="addBtn" onclick="openNew()">+ Novo</button></span></header>
 <main id="view"></main>
 <nav id="nav"></nav>
-<div class="movebar" id="movebar"><button class="btn" onclick="selMove(-1)">▲ Subir</button><button class="btn" onclick="selMove(1)">▼ Descer</button><button class="ghost" onclick="selId=null;render()">Pronto</button></div>
+<div class="movebar" id="movebar"><button class="btn" onclick="selMove(-1)">▲ Subir</button><button class="btn" onclick="selMove(1)">▼ Descer</button><button class="btn" onclick="pickDay(selId)">📅 Dia</button><button class="ghost" onclick="selId=null;render()">Pronto</button></div>
 <div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
 <div class="toast" id="toast"></div>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -158,6 +158,7 @@ const nrm=x=>String(x||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036
 function key(t){return t.src==='b'?'b:'+t.gcalId+':'+t.title:(t.src==='g'&&t.rec?'r:'+t.rec:t.id);}
 function ordBy(fb){return (a,b)=>{const oa=S.ord[key(a)],ob=S.ord[key(b)];if(oa!=null&&ob!=null)return oa-ob;if(oa!=null)return -1;if(ob!=null)return 1;return fb(a,b);};}
 const ordCmp=ordBy(byPrio);
+const byTimeOrd=ordBy((a,b)=>(a.time||'').localeCompare(b.time||'')||byPrio(a,b));
 const byDateOrd=ordBy((a,b)=>(a.date||'').localeCompare(b.date||'')||byPrio(a,b));
 const sortT=l=>l.sort(ordCmp);
 function ruleOf(t){return t.src==='g'&&t.rec?((S.rec[t.rec]||{}).r||[]):(t.rule?[t.rule]:[]);}
@@ -267,11 +268,11 @@ function newTask(o){return Object.assign({id:uid(),title:'',notes:'',prio:2,date
 function taskRow(t,noDrag){
   const sb=(t.subs||[]).length?`<span class="tag">✔ ${t.subs.filter(s=>s.done).length}/${t.subs.length}</span>`:'';
   const c=t.src&&calOf(t.cal);
-  const rl=ruleLabel(ruleOf(t));
+  const rl=ruleLabel(ruleOf(t)),sn=descSnip(t);
   const info=[t.src?`<span class="tag" ${c?`style="background:${c.color}22;color:${c.color}"`:''}>📅 ${esc(c?c.name:'agenda')}</span>`:'',sb,t.date?dayLabel(t.date)+(t.time?' · '+t.time:''):'sem data',rl?`<span class="tag">🔁 ${esc(rl)}</span>`:'',t.area?`<span class="tag">${esc(t.area)}</span>`:'',`<span class="tag p${t.prio}">P${t.prio}</span>`,t.gsync==='pending'?'<span class="tag">aguardando sync</span>':''].join(' ');
   return `<div class="row ${t.done?'done':''}${selId===t.id?' sel':''}" data-id="${t.id}" oncontextmenu="return false">
     <button class="chk ${t.done?'on':''}" onclick="toggleTask('${t.id}')">${t.done?'✓':''}</button>
-    <div class="grow" ${noDrag===true?'':`onpointerdown="lpStart(event,'${t.id}')"`} onclick="rowTap('${t.id}')"><div class="t">${esc(t.title)}</div><div class="meta">${info}</div></div>${noDrag===true?'':'<span class="hd" onpointerdown="dragStart(event,this)">⠿</span>'}</div>`;
+    <div class="grow" ${noDrag===true?'':`onpointerdown="lpStart(event,'${t.id}')"`} onclick="rowTap('${t.id}')"><div class="t">${esc(t.title)}</div><div class="meta">${info}</div>${sn?`<div class="meta" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">📝 ${esc(sn)}</div>`:''}</div>${noDrag===true?'':'<span class="hd" onpointerdown="dragStart(event,this)">⠿</span>'}</div>`;
 }
 function list(l,nd){return `<div class="card" data-kind="tasks">${l.map(x=>taskRow(x,nd===true)).join('')}</div>`;}
 /* Títulos que abrem e fecham (o app lembra o que você deixou fechado) */
@@ -417,12 +418,12 @@ function parseQuick(s){
   return {title,date,time,prio,area};
 }
 
-let tFilter='tudo',tQ='',tArea='',tPrio=0;
+let tFilter='linha',tQ='',tArea='',tPrio=0;
 function setF(f){tFilter=f;render();}
 // Próxima semana = de segunda a domingo da semana seguinte
 function nextWeek(){const dow=new Date().getDay();const n=(8-dow)%7||7;return addDays(today(),n);}
 function vTarefas(){
-  const FL=[['tudo','Tudo'],['hoje','Hoje'],['amanha','Amanhã'],['semana','Próxima semana'],['semdata','Sem data'],['lixeira','🗑 Lixeira']];
+  const FL=[['linha','📆 Linha do tempo'],['tudo','Tudo'],['hoje','Hoje'],['amanha','Amanhã'],['semana','Próxima semana'],['semdata','Sem data'],['lixeira','🗑 Lixeira']];
   const seg=`<div class="seg" style="flex-wrap:wrap">${FL.map(([k,l])=>`<button class="${tFilter===k?'on':''}" onclick="setF('${k}')">${l}</button>`).join('')}</div>`;
   if(tFilter==='lixeira'){$('view').innerHTML=seg+vTrash();return;}
   $('view').innerHTML=seg+`<div class="qa"><input id="qt" placeholder="Ex.: Pagar luz amanhã 15h p1 #Casa" onkeydown="if(event.key==='Enter')quick()"><button class="btn" onclick="quick()">+</button></div>
@@ -440,8 +441,16 @@ function drawT(){
   else if(tFilter==='amanha')G=[['t_tmr','Amanhã · '+dayLabel(tm),open.filter(x=>x.date===tm)]];
   else if(tFilter==='semana'){G=[];for(let i=0;i<7;i++){const d=addDays(nw,i);G.push(['t_w'+i,dayLabel(d),open.filter(x=>x.date===d)]);}}
   else if(tFilter==='semdata')G=[['t_nod','Sem data',open.filter(x=>!x.date)]];
+  else if(tFilter==='linha'){
+    // Linha do tempo, como na Agenda: atrasadas, depois dia a dia
+    G=[['t_late','<span style="color:var(--bad)">Atrasadas</span>',open.filter(x=>x.date&&x.date<t)]];
+    for(let i=0;i<60;i++){const d=addDays(t,i),l=open.filter(x=>x.date===d);if(l.length)G.push(['tl_'+d,(i===0?'Hoje · ':i===1?'Amanhã · ':'')+dayLabel(d),l,1]);}
+    G.push(['t_more','Mais adiante',open.filter(x=>x.date>addDays(t,59))]);
+    G.push(['t_nod','Sem data',open.filter(x=>!x.date)]);
+    G.push(['t_donet','Concluídas hoje',all.filter(x=>x.done&&x.doneAt===t)]);
+  }
   else G=[['t_late','Atrasadas',open.filter(x=>x.date&&x.date<t)],['t_today','Hoje',open.filter(x=>x.date===t)],['t_7','Próximos 7 dias',open.filter(x=>x.date>t&&x.date<=w)],['t_more','Mais adiante',open.filter(x=>x.date>w)],['t_nod','Sem data',open.filter(x=>!x.date)],['t_done','Concluídas recentes',all.filter(x=>x.done).sort((a,b)=>(b.doneAt||'').localeCompare(a.doneAt||'')).slice(0,15)]];
-  const h=G.map(([k,n,l])=>{if(!l.length)return '';const done=k==='t_done'||k==='t_donet';return sec(k,n,done?list(l,true):list(l.sort(byDateOrd)),l.length);}).join('');
+  const h=G.map(([k,n,l,byT])=>{if(!l.length)return '';const done=k==='t_done'||k==='t_donet';return sec(k,n,done?list(l,true):list(l.sort(byT?byTimeOrd:byDateOrd)),l.length);}).join('');
   $('tlist').innerHTML=h||'<div class="empty">Nada por aqui 🎉</div>';
 }
 function quick(){
@@ -458,6 +467,7 @@ function toggleTask(id){
   // Tarefa do app que se repete e ainda não está na agenda: vai para a próxima vez
   if(!t.done&&!t.src&&t.rule&&!t.gcalId){const nx=nextOcc(t.date||today(),t.rule);if(nx){t.date=nx;save();render();toast('Feito! Próxima vez: '+dayLabel(nx));return;}}
   t.done=!t.done;t.doneAt=t.done?today():'';
+  if(t.src==='g'&&!calW(t.cal)){localDone(t.gcalId,t.done);const ev=S.gcal.find(e=>e.id===t.gcalId);if(ev)ev.done=t.done;save();render();toast(t.done?'Feito! (esta agenda é só de leitura no Google: marquei só no app)':'Desmarcada');return;}
   save();pushGcal(t);render();
   if(t.done&&t.src==='g'&&t.rec)toast('Feito! A próxima repetição aparece na data dela.');
 }
@@ -471,6 +481,7 @@ function openTask(id,presetArea){
     ${ex&&ex.src?`<p class="meta">Vem do Google Agenda${isB?' (dentro do bloco “'+esc(blk)+'”)':''}. O que você mudar aqui também muda lá.</p>`:''}
     <label>O quê?</label><input id="f_title" value="${esc(t.title)}">
     ${ex&&ex.src?'':`<label>Notas</label><textarea id="f_notes" rows="2">${esc(t.notes)}</textarea>`}
+    ${isG?descBox(ex):''}
     <div style="display:flex;gap:8px"><div style="flex:1.4"><label>Dia (vazio = sem data)</label><input type="date" id="f_date" value="${t.date||''}"></div><div style="flex:1"><label>Hora (opcional)</label><input type="time" id="f_time" value="${t.time||''}"></div></div>
     ${isB?'<p class="meta">Se mudar o dia ou a hora, a tarefa sai do bloco e vira um evento próprio na agenda. A repetição de um bloco é a do próprio evento, no Google.</p>':repHtml(ruleOf(t),t.date)}
     ${isG&&ex.rec?`<label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" id="f_all" style="width:auto"> Mudar título e hora em todas as repetições</label><p class="meta">Sem marcar, título, dia e hora mudam só desta vez. A repetição sempre vale para todas.</p>`:''}
@@ -786,12 +797,83 @@ function vAgenda(){
   if(v!=='agenda'&&v!=='mes')setTimeout(()=>{const g=$('gbody');if(g){const n=new Date();g.scrollTop=Math.max(0,(agD===today()?n.getHours()-1:7))*PXH;}},0);
 }
 function evLine(e){
-  return `<div class="row" onclick="openEv(${S.gcal.indexOf(e)})"><div class="tl">${e.allDay?'dia':e.time}</div><div class="grow" style="border-left:4px solid ${evCol(e)};padding-left:8px"><div class="t">${esc(e.sum||e.title)}</div><div class="meta">${e.allDay?'Dia inteiro':e.time+(e.end?'–'+e.end:'')} · ${esc((calOf(e.cal)||{}).name||e.calName||'')}${e.loc?' · '+esc(e.loc):''}</div></div></div>`;
+  const i=S.gcal.indexOf(e),can=isTaskEv(e)||e.raw;
+  return `<div class="row ${e.done?'done':''}">${can?`<button class="chk ${e.done?'on':''}" onclick="evChk(${i})">${e.done?'✓':''}</button>`:`<div class="tl">${e.allDay?'dia':e.time}</div>`}<div class="grow" onclick="openEv(${i})" style="border-left:4px solid ${evCol(e)};padding-left:8px"><div class="t">${esc(e.title)}</div><div class="meta">${e.allDay?'Dia inteiro':e.time+(e.end?'–'+e.end:'')} · ${esc((calOf(e.cal)||{}).name||e.calName||'')}${e.loc?' · '+esc(e.loc):''}</div>${e.note?`<div class="meta" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">📝 ${esc(e.note.split('\n').find(l=>l.trim())||'')}</div>`:''}</div></div>`;
 }
 function agList(){
   let h='';
-  for(let i=0;i<30;i++){const d=addDays(agD,i);const ev=evsOn(d).sort(evSort);if(!ev.length)continue;h+=`<h2>${d===today()?'Hoje · ':''}${dayLabel(d)}</h2><div class="card">${ev.map(evLine).join('')}</div>`;}
+  // Feitas descem para o fim do dia
+  const srt=(a,b)=>(a.done?1:0)-(b.done?1:0)||evSort(a,b);
+  for(let i=0;i<30;i++){const d=addDays(agD,i);const ev=evsOn(d).sort(srt);if(!ev.length)continue;h+=`<h2>${d===today()?'Hoje · ':''}${dayLabel(d)}</h2><div class="card">${ev.map(evLine).join('')}</div>`;}
   return h||'<div class="empty">Nada nestes 30 dias.</div>';
+}
+/* Marcar feito direto na Agenda: põe ✅ no nome do evento no Google */
+function evChk(i){
+  const e=S.gcal[i];if(!e)return;
+  const lt=S.tasks.find(t=>!t.src&&t.gcalId===e.id);
+  if(lt){toggleTask(lt.id);e.done=lt.done;render();return;}
+  const done=!e.done;
+  if(e.plain0==null)e.plain0=!e.checklist;
+  e.done=done;
+  if(!calW(e.cal)){localDone(e.id,done);buildFromGcal();save();render();toast(done?'Feito! (agenda só de leitura: marquei só no app)':'Desmarcado');return;}
+  localDone(e.id,false);
+  e.sum=gSum(done,e.title,e.plain0);e.checklist=done||!e.plain0;
+  S.gq.push({cal:e.cal,id:e.id,body:{summary:e.sum}});
+  buildFromGcal();save();render();flushPending();
+  toast(done?'Feito ✅ (foi para o fim do dia)':'Desmarcado');
+}
+/* Mudar de dia (tarefas e eventos) */
+function dayBtns(set){
+  const t=today();
+  return `<div class="seg" style="flex-wrap:wrap">${[['Hoje',t],['Amanhã',addDays(t,1)],['Depois de amanhã',addDays(t,2)],['Próx. segunda',nextWeek()]].map(([l,d])=>`<button type="button" onclick="${set}('${d}')">${l}</button>`).join('')}</div>`;
+}
+function pickDay(id){
+  const t=S.tasks.find(x=>x.id===id);if(!t)return;
+  sheet(`<h3>Mudar de dia</h3><p class="meta">${esc(t.title)}</p>${dayBtns(`(d=>rescheduleTask('${id}',d))`)}
+    <label>Ou escolha o dia</label><input type="date" id="pd" value="${t.date||today()}">
+    <div class="qa" style="margin-top:14px"><button class="btn" style="flex:1" onclick="rescheduleTask('${id}',$('pd').value)">Mover</button>${t.src==='g'?'':`<button class="ghost" onclick="rescheduleTask('${id}','')">Sem data</button>`}<button class="ghost" onclick="closeM()">Cancelar</button></div>`);
+}
+function rescheduleTask(id,d){
+  const t=S.tasks.find(x=>x.id===id);if(!t)return;
+  if(t.src==='b'){
+    const ev=S.gcal.find(e=>e.id===t.gcalId);if(!ev||!gSafe(ev.raw,parseSubs(ev.desc).length))return;
+    blockPatch(t,ev,null);
+    const nt=newTask({title:t.title,prio:t.prio,area:t.area,date:d,time:'',cal:t.cal});
+    S.tasks=S.tasks.filter(x=>x.id!==id);S.tasks.push(nt);if(selId===id)selId=nt.id;save();pushGcal(nt);
+  }else if(t.src==='g'){
+    if(!d){toast('Tarefa da agenda precisa de um dia');return;}
+    if(!calW(t.cal)){toast('Esta agenda é só de leitura no Google');return;}
+    t.date=d;t.gfull=true;const ev=S.gcal.find(e=>e.id===t.gcalId);if(ev){ev.date=d;ev.endDate=d;}
+    save();pushGcal(t);
+  }else{t.date=d;if(!d)t.time='';save();pushGcal(t);}
+  closeM();render();toast('Movida para '+(d?dayLabel(d):'sem data')+' ✅');
+}
+/* Descrição do evento dentro da tarefa */
+const SUBL=/^\s*(?:[-•*]\s*)?[☐✅]/;
+function evOfTask(t){return t&&t.src==='g'?S.gcal.find(e=>e.id===t.gcalId):null;}
+function descText(ev){return ev&&ev.note?ev.note.split('\n').filter(l=>!SUBL.test(l)).join('\n').replace(/\n{3,}/g,'\n\n').trim():'';}
+function descSnip(t){const x=descText(evOfTask(t));return x?(x.split('\n').find(l=>l.trim())||'').slice(0,90):'';}
+const LISTRX=/(^|<br\s*\/?>|\n|<\/?(?:p|div)[^>]*>)(\s*)(?:[-•*]|\d+[.)])\s+(?![☐✅])/gi;
+function hasListItems(raw){return /<li[^>]*>\s*(?![☐✅])\S/i.test(raw||'')||new RegExp(LISTRX.source,'i').test(raw||'');}
+function convertToSubs(raw){return String(raw||'').replace(/(<li[^>]*>)(\s*)(?![☐✅])/gi,'$1☐ ').replace(LISTRX,'$1$2☐ ');}
+function descBox(t){
+  const ev=evOfTask(t);if(!ev)return '';
+  const tx=descText(ev),i=S.gcal.indexOf(ev),w=calW(ev.cal);
+  return `${tx?`<label>Descrição (da agenda)</label><div class="cardx" style="white-space:pre-wrap;font-size:14px;background:#f6f5fb;max-height:240px;overflow:auto;margin-top:4px">${esc(tx)}</div>`:''}
+    ${w&&hasListItems(ev.full)?`<button class="ghost" style="width:100%;margin-top:6px" onclick="descToSubs('${t.id}')">☐ Transformar os itens da lista em subtarefas</button>`:''}
+    ${w?`<button class="ghost" style="width:100%;margin-top:6px" onclick="closeM();openEv(${i})">✏️ Editar a descrição</button>`:''}`;
+}
+function descToSubs(id){
+  const t=S.tasks.find(x=>x.id===id),ev=evOfTask(t);if(!ev)return;
+  const nr=convertToSubs(ev.full);if(nr===ev.full){toast('Não achei itens de lista');return;}
+  ev.full=nr;ev.raw=nr;ev.desc=plainDesc(nr);ev.note=ev.desc.trim();
+  if(ev.plain0==null)ev.plain0=!ev.checklist;
+  ev.checklist=true;ev.sum=gSum(ev.done,ev.title,false);
+  S.gq.push({cal:ev.cal,id:ev.id,body:{description:nr,summary:ev.sum}});
+  buildFromGcal();save();flushPending();
+  const nt=S.tasks.find(x=>x.src==='g'&&x.gcalId===ev.id);
+  toast('Pronto: '+((nt&&nt.subs.length)||0)+' subtarefas');
+  if(nt)openTask(nt.id);else{closeM();render();}
 }
 function layout(ev){
   const out=[];let cl=[],end=-1;
@@ -822,12 +904,56 @@ function agMonth(){
   }
   return h+'</div>';
 }
+/* Editar o evento (nome, descrição, dia e hora) e mandar ao Google */
 function openEv(i){
   const e=S.gcal[i];if(!e)return;const c=calOf(e.cal);
+  if(c&&c.write)return editEv(i);
   sheet(`<h3 style="border-left:6px solid ${evCol(e)};padding-left:8px">${esc(e.sum||e.title)}</h3>
     <p class="meta">${dayLabel(e.date)}${e.endDate&&e.endDate!==e.date?' até '+dayLabel(e.endDate):''} · ${e.allDay?'Dia inteiro':e.time+(e.end?'–'+e.end:'')}<br>📅 ${esc(c?c.name:e.calName)}${e.loc?'<br>📍 '+esc(e.loc):''}</p>
     ${e.note?`<div class="cardx" style="white-space:pre-wrap;font-size:14px;background:#f6f5fb">${esc(e.note)}</div>`:''}
     <div class="qa" style="margin-top:14px">${e.link?`<a class="ghost" style="flex:1;text-align:center;text-decoration:none" href="${esc(e.link)}" target="_blank" rel="noopener">Abrir no Google Agenda</a>`:''}<button class="ghost" onclick="closeM()">Fechar</button></div>`);
+}
+function editEv(i){
+  const e=S.gcal[i];
+  const fmtEl=/<(b|strong|i|em|u|a)\b/i.test(e.full||'');
+  sheet(`<h3 style="border-left:6px solid ${evCol(e)};padding-left:8px">Editar</h3>
+    <label style="display:flex;gap:8px;align-items:center;font-size:15px;color:var(--ink)"><input type="checkbox" id="v_done" style="width:auto" ${e.done?'checked':''}> Feito</label>
+    <label>Nome</label><input id="v_t" value="${esc(e.title)}">
+    <label>Dia</label><input type="date" id="v_d" value="${e.date}">
+    ${dayBtns(`(d=>{$('v_d').value=d})`)}
+    <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" id="v_ad" style="width:auto" ${e.allDay?'checked':''} onchange="$('v_hrs').style.display=this.checked?'none':'flex'"> Dia inteiro</label>
+    <div id="v_hrs" style="display:${e.allDay?'none':'flex'};gap:8px"><div style="flex:1"><label>Início</label><input type="time" id="v_s" value="${e.time||'09:00'}"></div><div style="flex:1"><label>Fim</label><input type="time" id="v_e" value="${e.end||''}"></div></div>
+    <label>Descrição</label><textarea id="v_n" rows="6">${esc(e.note||'')}</textarea>
+    ${fmtEl?'<p class="meta">Se você mudar a descrição, negrito e links dela viram texto simples.</p>':''}
+    ${e.rec?'<p class="meta">🔁 Este evento se repete: o que mudar aqui vale só para esta vez.</p>':''}
+    <p class="meta">📅 ${esc((calOf(e.cal)||{}).name||e.calName||'')}</p>
+    <div class="qa" style="margin-top:14px"><button class="btn" style="flex:1" onclick="saveEv(${i})">Salvar</button>${e.link?`<a class="ghost" style="text-align:center;text-decoration:none" href="${esc(e.link)}" target="_blank" rel="noopener">Abrir no Google</a>`:''}<button class="ghost" onclick="closeM()">Cancelar</button></div>`);
+}
+function saveEv(i){
+  const e=S.gcal[i];if(!e)return;
+  const ti=$('v_t').value.trim(),d=$('v_d').value;
+  if(!ti||!d){toast('Preencha o nome e o dia');return;}
+  const done=$('v_done').checked,ad=$('v_ad').checked,s=$('v_s').value||'09:00',en=$('v_e').value,note=$('v_n').value;
+  const body={};
+  if(e.plain0==null)e.plain0=!e.checklist;
+  if(ti!==e.title||done!==!!e.done){e.title=ti;e.done=done;e.sum=gSum(done,ti,e.plain0);e.checklist=done||!e.plain0;body.summary=e.sum;}
+  const dur=ad?0:Math.max(15,en&&en>s?mins(en)-mins(s):(e.dur||60));
+  if(d!==e.date||ad!==!!e.allDay||(!ad&&(s!==e.time||dur!==e.dur))){
+    Object.assign(body,timeBody(d,ad?'':s,dur));
+    e.date=d;e.endDate=d;e.allDay=ad;e.time=ad?'':s;e.dur=dur;
+    if(!ad){const x=new Date(`${d}T${s}:00`);x.setMinutes(x.getMinutes()+dur);e.end=String(x.getHours()).padStart(2,'0')+':'+String(x.getMinutes()).padStart(2,'0');}else e.end='';
+  }
+  if(note.trim()!==(e.note||'').trim()){
+    body.description=note;e.full=note;e.note=note.trim();
+    const hasL=/[☐✅]/.test(note);e.raw=hasL?note:'';e.desc=hasL?note:'';
+  }
+  closeM();
+  if(!Object.keys(body).length){toast('Nada mudou');return;}
+  localDone(e.id,false);
+  S.gq.push({cal:e.cal,id:e.id,body});
+  buildFromGcal();save();render();
+  toast(navigator.onLine&&tokenOK(acctOf(e.cal))?'Salvo ✅ (indo para o Google)':'Salvo. Vai para o Google quando conectar.');
+  flushPending();
 }
 function openEvent(){
   const cals=(S.cals||[]).filter(c=>c.write);
@@ -1001,7 +1127,7 @@ async function syncCal(manual){
     const sum=e.summary||'(sem título)';
     const checklist=/^[☐✅]/.test(sum),hasL=checklist||/[☐✅]/.test(e.description||'');
     return {id:e.id,rec:e.recurringEventId||'',sum,title:checklist?sum.replace(/^[☐✅]\s*/,''):sum,checklist,done:/^✅/.test(sum),
-      desc:hasL?plainDesc(e.description):'',raw:hasL?(e.description||''):'',note:e.description?plainDesc(e.description).trim().slice(0,1000):'',
+      desc:hasL?plainDesc(e.description):'',raw:hasL?(e.description||''):'',note:e.description?plainDesc(e.description).trim().slice(0,8000):'',full:(e.description||'').slice(0,12000),
       cal:e._cal,calName:e._calName,colorId:e.colorId||'',link:e.htmlLink||'',
       dur:allDay?0:Math.max(0,Math.round((en-dt)/60000)),end:allDay?'':hhmm(en),
       endDate:allDay?addDays(e.end&&e.end.date?e.end.date:e.start.date,-1):fmt(dt),
@@ -1025,7 +1151,12 @@ async function syncCal(manual){
   }finally{syncing=false;}
 }
 /* Evento que vira tarefa: com ☐/✅ no título, ou evento comum (sem lista ☐ na descrição) de agenda que você pode editar */
-function isTaskEv(e){if(e.checklist)return true;if(e.raw)return false;const c=calOf(e.cal);return !!(c&&c.write);}
+// Feriados e aniversários do Google não viram tarefa
+const skipCal=id=>/#holiday@|#contacts@|addressbook#|#weather@/.test(id||'');
+function isTaskEv(e){if(e.checklist)return true;if(e.raw)return false;return !skipCal(e.cal);}
+const calW=id=>{const c=calOf(id);return !c||c.write!==false;};
+// Agenda só de leitura: o "feito" fica guardado só no app
+function localDone(id,v){S.ldone=S.ldone||{};if(v)S.ldone[id]=today();else delete S.ldone[id];}
 // Título no Google: feito = ✅; evento comum ainda não feito continua sem símbolo
 function gSum(done,title,plain){return done?'✅ '+title:(plain?title:'☐ '+title);}
 /* Monta as tarefas a partir dos eventos guardados (também roda sem internet, ao ligar/desligar uma agenda) */
@@ -1042,7 +1173,8 @@ function buildFromGcal(){
   // Eventos que começam com ☐ ou ✅ viram tarefas. Nas que se repetem, aparece só a próxima vez.
   const oldG={};S.tasks.filter(x=>x.src==='g').forEach(x=>{oldG[x.gcalId]=x;});
   // Todo evento conta como tarefa (das agendas que você pode editar). Eventos comuns já passados não viram "atrasadas".
-  const cand=S.gcal.filter(e=>isTaskEv(e)&&(e.checklist||e.date>=tdy)&&selOK(e)&&!appIds.has(e.id)&&!appIds.has(e.rec));
+  const LD=S.ldone||{};S.gcal.forEach(e=>{if(LD[e.id])e.done=true;});
+  const cand=S.gcal.filter(e=>isTaskEv(e)&&(e.checklist||e.done||e.date>=tdy)&&selOK(e)&&!appIds.has(e.id)&&!appIds.has(e.rec));
   const nextOf={};cand.forEach(e=>{if(e.rec&&!e.done&&e.date>=tdy){const c=nextOf[e.rec];if(!c||e.date<c.date)nextOf[e.rec]=e;}});
   const gt=cand.filter(e=>!e.rec||(e.done&&e.date>=addDays(tdy,-14))||nextOf[e.rec]===e).map(e=>{
     const o=oldG[e.id],id='g'+e.id,m=S.meta[id]||S.meta['r:'+e.rec]||{};
@@ -1144,6 +1276,8 @@ function updateOnline(){$('offline').classList.toggle('show',!navigator.onLine);
 window.addEventListener('online',()=>{updateOnline();syncCal(false);});
 window.addEventListener('offline',updateOnline);
 window.addEventListener('load',()=>{
+  // Refaz as tarefas com os eventos já guardados, mesmo antes de falar com o Google
+  try{if(S.gcal.length){buildFromGcal();save();}}catch(e){}
   updateOnline();render();
   if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
   setTimeout(()=>{if(tokenOK())syncCal(false);},1500);

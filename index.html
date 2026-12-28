@@ -86,7 +86,9 @@ const evUrl=(cal,id)=>CALB+'calendars/'+encodeURIComponent(cal)+'/events'+(id?'/
 const AREAS=['Trabalho','Casa','Autocuidado','Maria Rita','Fé','Amor','Finanças','Estudo','Outro'];
 const TABS=[['hoje','☀️','Hoje'],['roda','🎡','Roda'],['tarefas','✅','Tarefas'],['habitos','🔁','Hábitos'],['agenda','📅','Agenda'],['revisao','📊','Revisão'],['ajustes','⚙️','Ajustes']];
 const DEF={tasks:[],habits:[],gcal:[],gdel:[],cfg:{clientId:''},gtok:null,diary:{},spend:[],hist:{}};
+const DEF_CID='221691434020-hrm2l5kdjhs57i4o8qvuudfa6pehhsb4.apps.googleusercontent.com';
 let S=loadS();
+if(!S.cfg||!S.cfg.clientId)S.cfg={...(S.cfg||{}),clientId:DEF_CID};
 let tab='hoje';
 let tokenClient=null;
 

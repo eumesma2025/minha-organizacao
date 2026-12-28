@@ -72,8 +72,10 @@ input,select,textarea{width:100%;padding:10px;border:1px solid var(--line);borde
 <script>
 /* ===================== DADOS ===================== */
 const KEY='minha-organizacao-v1';
-const SCOPE='https://www.googleapis.com/auth/calendar.events';
-const CAL='https://www.googleapis.com/calendar/v3/calendars/primary/events';
+const SCOPE='https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.readonly';
+const CALB='https://www.googleapis.com/calendar/v3/';
+const CAL=CALB+'calendars/primary/events';
+const evUrl=(cal,id)=>CALB+'calendars/'+encodeURIComponent(cal)+'/events'+(id?'/'+id:'');
 const AREAS=['Trabalho','Casa','Autocuidado','Maria Rita','Fé','Amor','Finanças','Estudo','Outro'];
 const TABS=[['hoje','☀️','Hoje'],['tarefas','✅','Tarefas'],['habitos','🔁','Hábitos'],['agenda','📅','Agenda'],['revisao','📊','Revisão'],['ajustes','⚙️','Ajustes']];
 const DEF={tasks:[],habits:[],gcal:[],gdel:[],cfg:{clientId:''},gtok:null};
@@ -155,6 +157,14 @@ function buildDesc(t){
   t.raw=raw;
   return raw;
 }
+/* Troca o ☐/✅ da n-ésima linha de tarefa da descrição, sem mexer no resto da formatação */
+function setGlyphAt(raw,n,done){
+  const re=/(^|<br\s*\/?>|<\/?(?:p|div|li|ul|ol)[^>]*>|\n)((?:\s|&nbsp;|<[^>]+>|[-•*])*)([☐✅])/gi;
+  if((raw.match(re)||[]).length>n){let i=0;return raw.replace(re,(m,a,b)=>(i++===n?a+b+(done?'✅':'☐'):m));}
+  const L=plainDesc(raw).split('\n');let k=0;
+  for(let i=0;i<L.length;i++){if(/^\s*(?:[-•*]\s*)?[☐✅]/.test(L[i])){if(k++===n){L[i]=L[i].replace(/[☐✅]/,done?'✅':'☐');break;}}}
+  return L.join('\n');
+}
 function evRow(e){
   return `<div class="row"><div class="tl">${e.time}</div><div class="grow gev"><div class="t">${esc(e.title)}</div><div class="meta">📅 Google Agenda${e.loc?' · '+esc(e.loc):''}</div></div></div>`;
 }
@@ -194,6 +204,7 @@ function toggleTask(id){
 }
 function openTask(id){
   const ex=id?S.tasks.find(x=>x.id===id):null;
+  if(ex&&ex.src==='b'){toast('Tarefa de um bloco da agenda: marque aqui; para editar, use o Google Agenda.');return;}
   if(ex&&ex.src==='g'){
     sheet(`<h3>${esc(ex.title)}</h3><p class="meta">Vem do Google Agenda (${dayLabel(ex.date)}${ex.time?' · '+ex.time:''}). Título e data se editam lá.</p>
       <label>Subtarefas (as linhas com ☐ da descrição do evento)</label><div id="subs">${subsHtml(ex)}</div>
@@ -224,7 +235,7 @@ function saveTask(id){
 }
 function delTask(id){
   const g=S.tasks.find(x=>x.id===id);
-  if(g&&g.src==='g'){toast('Esta tarefa vem do Google Agenda. Apague lá.');return;}
+  if(g&&(g.src==='g'||g.src==='b')){toast('Esta tarefa vem do Google Agenda. Apague lá.');return;}
   if(!confirm('Apagar esta tarefa?'))return;
   const t=S.tasks.find(x=>x.id===id);
   if(t&&t.gcalId)S.gdel.push(t.gcalId);
@@ -394,22 +405,42 @@ async function syncCal(manual){
   if(!tokenOK()){if(manual)connectG();return;}
   const min=new Date();min.setDate(min.getDate()-1);
   const max=new Date();max.setDate(max.getDate()+30);
-  const url=`${CAL}?singleEvents=true&orderBy=startTime&maxResults=500&timeMin=${encodeURIComponent(min.toISOString())}&timeMax=${encodeURIComponent(max.toISOString())}`;
-  const r=await gFetch(url);if(!r)return;
-  if(!r.ok){toast('Erro ao ler a agenda ('+r.status+')');return;}
-  const j=await r.json();
-  S.gcal=(j.items||[]).filter(e=>e.status!=='cancelled').map(e=>{
+  const q=`?singleEvents=true&orderBy=startTime&maxResults=500&timeMin=${encodeURIComponent(min.toISOString())}&timeMax=${encodeURIComponent(max.toISOString())}`;
+  // Lê TODAS as agendas (Trabalho, Casa, Autocuidado, Maria Rita…), não só a principal
+  let cals=[{id:'primary',summary:''}];
+  const rc=await gFetch(`${CALB}users/me/calendarList?minAccessRole=reader`);
+  if(!rc)return;
+  if(rc.ok){const jc=await rc.json();if((jc.items||[]).length)cals=jc.items.filter(c=>c.selected!==false);}
+  const all=[];
+  for(const c of cals){
+    const r=await gFetch(evUrl(c.id)+q);
+    if(!r)return;
+    if(!r.ok)continue;
+    const j=await r.json();
+    (j.items||[]).forEach(e=>{e._cal=c.id;e._calName=c.summaryOverride||c.summary||'';all.push(e);});
+  }
+  S.gcal=all.filter(e=>e.status!=='cancelled'&&e.start).map(e=>{
     const allDay=!!e.start.date;
     const dt=new Date(e.start.dateTime||(e.start.date+'T00:00:00'));
     const sum=e.summary||'(sem título)';
     const checklist=/^[☐✅]/.test(sum);
-    return {id:e.id,title:checklist?sum.replace(/^[☐✅]\s*/,''):sum,checklist,done:/^✅/.test(sum),desc:checklist?plainDesc(e.description):'',raw:checklist?(e.description||''):'',loc:e.location||'',allDay,date:allDay?e.start.date:fmt(dt),time:allDay?'':String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0')};
+    return {id:e.id,title:checklist?sum.replace(/^[☐✅]\s*/,''):sum,checklist,done:/^✅/.test(sum),desc:(checklist||/[☐✅]/.test(e.description||''))?plainDesc(e.description):'',raw:(checklist||/[☐✅]/.test(e.description||''))?(e.description||''):'',cal:e._cal,calName:e._calName,loc:e.location||'',allDay,date:allDay?e.start.date:fmt(dt),time:allDay?'':String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0')};
   });
   // Eventos da agenda que começam com ☐ ou ✅ viram tarefas no app
-  const appIds=new Set(S.tasks.filter(x=>x.src!=='g'&&x.gcalId).map(x=>x.gcalId));
+  const appIds=new Set(S.tasks.filter(x=>x.src!=='g'&&x.src!=='b'&&x.gcalId).map(x=>x.gcalId));
   const oldG={};S.tasks.filter(x=>x.src==='g').forEach(x=>{oldG[x.gcalId]=x;});
-  const gt=S.gcal.filter(e=>e.checklist&&!appIds.has(e.id)).map(e=>{const o=oldG[e.id];const keep=!!(o&&o.gsync==='pending');return {id:'g'+e.id,src:'g',gcalId:e.id,title:e.title,notes:'',prio:o?o.prio:2,date:e.date,time:e.time,area:'',done:keep?o.done:e.done,doneAt:'',gsync:keep?'pending':'',subs:keep?o.subs:parseSubs(e.desc),desc:keep?o.desc:e.desc,raw:keep?o.raw:e.raw,createdAt:today()};});
-  S.tasks=S.tasks.filter(x=>x.src!=='g').concat(gt);
+  const gt=S.gcal.filter(e=>e.checklist&&!appIds.has(e.id)).map(e=>{const o=oldG[e.id];const keep=!!(o&&o.gsync==='pending');return {id:'g'+e.id,src:'g',gcalId:e.id,cal:e.cal,title:e.title,notes:'',prio:o?o.prio:2,date:e.date,time:e.time,area:'',done:keep?o.done:e.done,doneAt:'',gsync:keep?'pending':'',subs:keep?o.subs:parseSubs(e.desc),desc:keep?o.desc:e.desc,raw:keep?o.raw:e.raw,createdAt:today()};});
+  // Tarefas dentro dos blocos (Trabalho, Casa, Autocuidado…): linhas ☐/✅ na descrição de qualquer evento
+  const oldB={};S.tasks.filter(x=>x.src==='b').forEach(x=>{oldB[x.id]=x;});
+  const bt=[];
+  S.gcal.filter(e=>!e.checklist&&e.raw&&!appIds.has(e.id)).forEach(e=>{
+    const noDate=/Pend[êe]ncias/i.test(e.title);
+    parseSubs(e.desc).forEach((s,n)=>{
+      const id='b'+e.id+'_'+n,o=oldB[id],keep=!!(o&&o.gsync==='pending');
+      bt.push({id,src:'b',gcalId:e.id,cal:e.cal,idx:n,title:s.title,notes:'',prio:2,date:noDate?'':e.date,time:'',area:(e.title||'').replace(/\s*[–-].*$/,'').slice(0,28),done:keep?o.done:s.done,doneAt:'',gsync:keep?'pending':'',subs:[],createdAt:today()});
+    });
+  });
+  S.tasks=S.tasks.filter(x=>x.src!=='g'&&x.src!=='b').concat(gt,bt);
   save();
   await flushPending();
   render();
@@ -434,7 +465,15 @@ async function pushGcal(t){
     if(!navigator.onLine||!tokenOK()){t.gsync='pending';save();return;}
     const body={summary:(t.done?'✅ ':'☐ ')+t.title};
     if(t.subs&&t.subs.length)body.description=buildDesc(t);
-    const r=await gFetch(`${CAL}/${t.gcalId}`,{method:'PATCH',body:JSON.stringify(body)});
+    const r=await gFetch(evUrl(t.cal||'primary',t.gcalId),{method:'PATCH',body:JSON.stringify(body)});
+    t.gsync=(r&&r.ok)?'':'pending';save();return;
+  }
+  if(t.src==='b'){
+    if(!navigator.onLine||!tokenOK()){t.gsync='pending';save();return;}
+    const ev=S.gcal.find(e=>e.id===t.gcalId);
+    if(!ev){t.gsync='pending';save();return;}
+    ev.raw=setGlyphAt(ev.raw,t.idx,t.done);ev.desc=plainDesc(ev.raw);
+    const r=await gFetch(evUrl(t.cal||'primary',t.gcalId),{method:'PATCH',body:JSON.stringify({description:ev.raw})});
     t.gsync=(r&&r.ok)?'':'pending';save();return;
   }
   if(!t.date){

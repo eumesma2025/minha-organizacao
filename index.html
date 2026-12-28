@@ -592,7 +592,9 @@ function delHabit(id){
 
 /* ===================== HOJE ===================== */
 function connBanner(){
-  return tokenOK()?'':`<div class="banner" onclick="go('ajustes')"><b>Conecte sua agenda do Google</b><div class="meta">Toque aqui (Ajustes → Conectar).</div></div>`;
+  if(!S.accts.length)return `<div class="banner" onclick="go('ajustes')"><b>Conecte sua agenda do Google</b><div class="meta">Toque aqui (Ajustes → Conectar).</div></div>`;
+  const ex=expiredAccts();
+  return ex.length?`<div class="banner" onclick="renewG()"><b>🔄 Toque para atualizar a agenda</b><div class="meta">O Google pede para confirmar a conta de hora em hora.</div></div>`:'';
 }
 /* Hoje mostra só TAREFAS (os eventos ficam na aba Agenda, para não duplicar) */
 function vHoje(){
@@ -957,7 +959,7 @@ async function syncCal(manual){
   if(!navigator.onLine){if(manual)toast('Sem internet agora');return;}
   const live=liveAccts();
   if(!live.length){if(manual)connectG();return;}
-  if(syncing)return;syncing=true;
+  if(syncing)return;syncing=true;lastSync=Date.now();
   try{
   await flushPending();
   const min=new Date();min.setDate(min.getDate()-35);
@@ -1141,8 +1143,26 @@ window.addEventListener('load',()=>{
   if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
   setTimeout(()=>{if(tokenOK())syncCal(false);},1500);
 });
-// Se o app ficar aberto de um dia para o outro, atualiza a tela
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)render();});
+/* A chave do Google vale 1 hora. Quando vence, o app renova no primeiro toque
+   (o Google só deixa abrir a confirmação depois de um toque) e sincroniza de novo. */
+function expiredAccts(){const n=Date.now();return S.accts.filter(a=>!(a.exp>n));}
+let renewAt=0;
+function renewG(){
+  const ex=expiredAccts();if(!ex.length||!navigator.onLine)return false;
+  if(Date.now()-renewAt<20000)return false;renewAt=Date.now();
+  connectG(ex[0].id||'');return true;
+}
+document.addEventListener('click',e=>{
+  if(e.target.closest&&e.target.closest('.banner'))return;
+  if(!expiredAccts().length||!navigator.onLine||!gSetup())return;
+  if(Date.now()-(S.lastRenewTry||0)<10*60000)return;   // no máximo 1 vez a cada 10 min
+  S.lastRenewTry=Date.now();save();renewG();
+},true);
+// Ao voltar para o app: atualiza a tela e busca a agenda de novo
+let lastSync=0;
+const autoSync=()=>{if(navigator.onLine&&tokenOK()&&Date.now()-lastSync>90000){lastSync=Date.now();syncCal(false);}};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){render();autoSync();}});
+setInterval(()=>{if(!document.hidden)autoSync();},5*60000);
 </script>
 </body>
 </html>

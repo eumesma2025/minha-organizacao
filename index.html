@@ -570,7 +570,24 @@ function delSeries(e,sc){
   else{S.gq.push({cal:e.cal,id:e.rec,body:{recurrence:[stripEnd(oldLine)+';UNTIL='+untilBefore(e.date,e.time,!!e.allDay||!e.time),...rest]}});S.gcal=S.gcal.filter(x=>!(x.rec===e.rec&&x.date>=e.date));}
   return sc;
 }
-function afterSeries(msg){buildFromGcal();save();closeM();render();toast(msg);flushPending().then(()=>syncCal(false));}
+function afterSeries(msg,later){
+  buildFromGcal();save();closeM();render();toast(msg);
+  flushPending().then(()=>syncCal(false)).then(()=>{
+    if(!later)return;
+    // descrição só deste dia, quando este dia virou o começo de uma série nova
+    const x=S.gcal.find(v=>v.cal===later.cal&&v.date===later.date&&v.rec&&v.title===later.title);
+    if(x){S.gq.push({cal:x.cal,id:x.id,body:{description:later.note}});x.note=later.note.trim();x.full=later.note;save();flushPending();}
+  });
+}
+/* Descrição mudada numa tarefa que se repete: pergunta se vale para as outras vezes ou só para este dia */
+function seriesWithNote(e,sc,ch){
+  if(ch.note===undefined||sc==='one')return {r:seriesOps(e,sc,ch)};
+  if(confirm('Você mudou a descrição.\n\nOK = mudar a descrição também nas outras vezes ('+SCL[sc]+').\nCancelar = mudar a descrição só neste dia.'))return {r:seriesOps(e,sc,ch)};
+  const note=ch.note,c2={...ch};delete c2.note;
+  if(sc==='all'){seriesOps(e,'one',{note});return {r:seriesOps(e,sc,c2)};}
+  const later={cal:e.cal,date:c2.date||e.date,title:c2.title||e.title,note};
+  return {r:seriesOps(e,sc,c2),later};
+}
 function delRecAsk(i){
   const e=S.gcal[i];if(!e)return;
   sheet(`<h3>Apagar tarefa que se repete</h3><p class="meta">${esc(e.title)} · ${dayLabel(e.date)}</p>
@@ -1066,8 +1083,8 @@ function saveEv(i){
     if(note.trim()!==(e.note||'').trim())ch.note=note;
     if(hadRep&&rule!==oldLine)ch.rule=rule;
     localDone(e.id,false);
-    const r=seriesOps(e,sc,ch);
-    afterSeries('Salvo ✅ ('+SCL[r]+')');return;
+    const w=seriesWithNote(e,sc,ch);
+    afterSeries('Salvo ✅ ('+SCL[w.r]+')',w.later);return;
   }
   const body={};
   if(e.plain0==null)e.plain0=!e.checklist;

@@ -67,6 +67,10 @@ input,select,textarea{width:100%;padding:10px;border:1px solid var(--line);borde
 .banner{background:#e8f0fe;border-radius:14px;padding:12px;margin:8px 0;font-size:14px}
 .steps{font-size:13px;line-height:1.5;color:#333}
 h2.sec{cursor:pointer;user-select:none;-webkit-user-select:none}
+.row{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.row.sel{background:#e3dcff;border-radius:10px;outline:2px solid var(--pri)}
+.movebar{position:fixed;left:10px;right:10px;bottom:calc(70px + env(safe-area-inset-bottom));display:none;gap:8px;justify-content:center;z-index:8;background:#fff;padding:8px;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.2);max-width:620px;margin:auto}
+.movebar .btn{flex:1}
 .hd{touch-action:none;color:var(--mut);font-size:20px;padding:4px 2px 4px 8px;cursor:grab;user-select:none;-webkit-user-select:none;flex:none}
 .row.drag{background:#eee9ff;border-radius:10px;opacity:.9}
 .gwrap{background:#fff;border-radius:14px;overflow:hidden;margin-top:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
@@ -92,9 +96,10 @@ h2.sec{cursor:pointer;user-select:none;-webkit-user-select:none}
 </head>
 <body>
 <div class="off" id="offline">Sem internet: tudo continua funcionando. A agenda sincroniza quando a conexão voltar.</div>
-<header><span id="title">Hoje</span><button class="ghost" id="addBtn" onclick="openNew()">+ Novo</button></header>
+<header><span id="title">Hoje</span><span><button class="ghost" id="trashBtn" onclick="tFilter='lixeira';go('tarefas')">🗑 Lixeira</button> <button class="ghost" id="addBtn" onclick="openNew()">+ Novo</button></span></header>
 <main id="view"></main>
 <nav id="nav"></nav>
+<div class="movebar" id="movebar"><button class="btn" onclick="selMove(-1)">▲ Subir</button><button class="btn" onclick="selMove(1)">▼ Descer</button><button class="ghost" onclick="selId=null;render()">Pronto</button></div>
 <div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
 <div class="toast" id="toast"></div>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -107,10 +112,12 @@ const CAL=CALB+'calendars/primary/events';
 const evUrl=(cal,id)=>CALB+'calendars/'+encodeURIComponent(cal)+'/events'+(id?'/'+id:'');
 const AREAS=['Trabalho','Casa','Autocuidado','Maria Rita','Fé','Amor','Finanças','Estudo','Outro'];
 const TABS=[['hoje','☀️','Hoje'],['roda','🎡','Roda'],['tarefas','✅','Tarefas'],['habitos','🔁','Hábitos'],['agenda','📅','Agenda'],['revisao','📊','Revisão'],['ajustes','⚙️','Ajustes']];
-const DEF={tasks:[],habits:[],gcal:[],gdel:[],cfg:{clientId:''},gtok:null,diary:{},spend:[],hist:{},trash:[],ord:{},meta:{},cals:[],col:{},gq:[]};
+const DEF={tasks:[],habits:[],gcal:[],gdel:[],cfg:{clientId:''},gtok:null,diary:{},spend:[],hist:{},trash:[],ord:{},meta:{},cals:[],col:{},gq:[],accts:[],rec:{}};
 const DEF_CID='221691434020-hrm2l5kdjhs57i4o8qvuudfa6pehhsb4.apps.googleusercontent.com';
 let S=loadS();
 if(!S.cfg||!S.cfg.clientId)S.cfg={...(S.cfg||{}),clientId:DEF_CID};
+// conexão antiga (uma conta só) passa para a lista de contas
+if(S.gtok){if(!S.accts.length)S.accts.push({id:'',t:S.gtok.t,exp:S.gtok.exp});S.gtok=null;}
 let tab='hoje';
 let tokenClient=null;
 
@@ -135,30 +142,136 @@ function closeM(){$('modal').classList.remove('show');}
 $('modal').onclick=e=>{if(e.target.id==='modal')closeM();};
 
 /* ===================== NAVEGAÇÃO ===================== */
-function go(k){tab=k;render();window.scrollTo(0,0);}
+function go(k){tab=k;selId=null;render();window.scrollTo(0,0);}
 function render(){
   $('nav').innerHTML=TABS.map(([k,i,l])=>`<button class="${tab===k?'on':''}" onclick="go('${k}')"><span>${i}</span>${l}</button>`).join('');
   $('title').textContent=TABS.find(t=>t[0]===tab)[2];
   $('addBtn').style.display=['hoje','tarefas','habitos'].includes(tab)?'':'none';
+  $('trashBtn').style.display=['hoje','tarefas'].includes(tab)&&!(tab==='tarefas'&&tFilter==='lixeira')?'':'none';
+  $('movebar').style.display=selId?'flex':'none';
   ({hoje:vHoje,roda:vRoda,tarefas:vTarefas,habitos:vHabitos,agenda:vAgenda,revisao:vRevisao,ajustes:vAjustes})[tab]();
 }
 function openNew(){tab==='habitos'?openHabit(null):openTask(null);}
 
 /* ===================== TAREFAS ===================== */
 const nrm=x=>String(x||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
-function key(t){return t.src==='b'?'b:'+t.gcalId+':'+t.title:t.id;}
-function ordCmp(a,b){const oa=S.ord[key(a)],ob=S.ord[key(b)];if(oa!=null&&ob!=null)return oa-ob;if(oa!=null)return -1;if(ob!=null)return 1;return byPrio(a,b);}
+function key(t){return t.src==='b'?'b:'+t.gcalId+':'+t.title:(t.src==='g'&&t.rec?'r:'+t.rec:t.id);}
+function ordBy(fb){return (a,b)=>{const oa=S.ord[key(a)],ob=S.ord[key(b)];if(oa!=null&&ob!=null)return oa-ob;if(oa!=null)return -1;if(ob!=null)return 1;return fb(a,b);};}
+const ordCmp=ordBy(byPrio);
+const byDateOrd=ordBy((a,b)=>(a.date||'').localeCompare(b.date||'')||byPrio(a,b));
 const sortT=l=>l.sort(ordCmp);
+function ruleOf(t){return t.src==='g'&&t.rec?((S.rec[t.rec]||{}).r||[]):(t.rule?[t.rule]:[]);}
+
+/* ---- Segurar a tarefa para escolher e mover ▲▼ ---- */
+let selId=null,lpT=null,lpFired=false;
+function lpStart(e,id){
+  lpFired=false;clearTimeout(lpT);const x=e.clientX,y=e.clientY;
+  lpT=setTimeout(()=>{lpFired=true;selId=id;if(navigator.vibrate)navigator.vibrate(25);render();},450);
+  const off=()=>{document.removeEventListener('pointermove',cancel);document.removeEventListener('pointerup',cancel);document.removeEventListener('pointercancel',cancel);};
+  const cancel=ev=>{if(ev.type!=='pointermove'||Math.abs(ev.clientX-x)+Math.abs(ev.clientY-y)>10){clearTimeout(lpT);off();}};
+  document.addEventListener('pointermove',cancel);document.addEventListener('pointerup',cancel);document.addEventListener('pointercancel',cancel);
+}
+function rowTap(id){if(lpFired){lpFired=false;return;}if(selId){selId=id;render();return;}openTask(id);}
+function saveBoxOrder(box){
+  const ids=[...box.children].map(c=>c.dataset.id).filter(Boolean);
+  if(box.dataset.kind==='subs')reorderSubs(box.dataset.tid,ids);
+  else{ids.forEach((id,i)=>{const t=S.tasks.find(x=>x.id===id);if(t)S.ord[key(t)]=i;});save();render();}
+}
+function selMove(dir){
+  const row=document.querySelector(`#view [data-id="${selId}"]`);if(!row){toast('Toque e segure uma tarefa para escolher');return;}
+  const box=row.parentElement,sib=[...box.children].filter(c=>c.dataset.id),i=sib.indexOf(row),j=i+dir;
+  if(j<0||j>=sib.length){toast(dir<0?'Já está no topo desta lista':'Já está no fim desta lista');return;}
+  if(dir<0)box.insertBefore(row,sib[j]);else sib[j].after(row);
+  saveBoxOrder(box);
+  const r2=document.querySelector(`#view [data-id="${selId}"]`);if(r2)r2.scrollIntoView({block:'nearest'});
+}
+
+/* ---- Repetição (igual ao Google Agenda) ---- */
+const WDK=['SU','MO','TU','WE','TH','FR','SA'],WDL=['dom','seg','ter','qua','qui','sex','sáb'];
+function parseRule(r){
+  const o={freq:'',int:1,byday:[],until:'',count:0};
+  const line=(Array.isArray(r)?r.find(x=>/^RRULE:/i.test(x)):r)||'';
+  line.replace(/^RRULE:/i,'').split(';').forEach(p=>{const [k,v]=p.split('=');if(!v)return;
+    if(k==='FREQ')o.freq=v;else if(k==='INTERVAL')o.int=+v||1;else if(k==='BYDAY')o.byday=v.split(',').map(x=>x.replace(/^[-+\d]+/,''));
+    else if(k==='UNTIL')o.until=v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6,8);else if(k==='COUNT')o.count=+v;});
+  return o;
+}
+function ruleLabel(r){
+  const o=parseRule(r);if(!o.freq)return '';
+  const U={DAILY:'dias',WEEKLY:'semanas',MONTHLY:'meses',YEARLY:'anos'}[o.freq]||'';
+  const wdays=o.byday.join()==='MO,TU,WE,TH,FR';
+  let s=o.freq==='WEEKLY'&&o.int===1&&wdays?'Dias úteis':o.int===1?({DAILY:'Todo dia',WEEKLY:'Toda semana',MONTHLY:'Todo mês',YEARLY:'Todo ano'}[o.freq]||''):`A cada ${o.int} ${U}`;
+  if(o.freq==='WEEKLY'&&o.byday.length&&!(wdays&&o.int===1))s+=': '+o.byday.map(d=>WDL[WDK.indexOf(d)]).join(', ');
+  if(o.until)s+=' até '+o.until.slice(8)+'/'+o.until.slice(5,7)+'/'+o.until.slice(0,4);
+  if(o.count)s+=`, ${o.count} vezes`;
+  return s;
+}
+function buildRule(o,timed){
+  if(!o.freq)return '';
+  let s='RRULE:FREQ='+o.freq;if(o.int>1)s+=';INTERVAL='+o.int;if(o.byday.length)s+=';BYDAY='+o.byday.join(',');
+  if(o.until)s+=';UNTIL='+o.until.replace(/-/g,'')+(timed?'T235959Z':'');else if(o.count)s+=';COUNT='+o.count;
+  return s;
+}
+function nextOcc(d,r){
+  const o=parseRule(r);if(!o.freq)return '';const n=o.int||1;let x='';
+  if(o.freq==='DAILY')x=addDays(d,n);
+  else if(o.freq==='WEEKLY'){
+    if(o.byday.length){const want=o.byday.map(k=>WDK.indexOf(k)),dw=new Date(d+'T12:00:00').getDay();
+      for(let i=1;i<=7;i++){let c=addDays(d,i);const w=new Date(c+'T12:00:00').getDay();if(want.includes(w)){if(w<=dw&&n>1)c=addDays(c,(n-1)*7);x=c;break;}}}
+    else x=addDays(d,7*n);
+  }else{const dt=new Date(d+'T12:00:00'),day=dt.getDate();
+    if(o.freq==='MONTHLY')dt.setMonth(dt.getMonth()+n,1);else dt.setFullYear(dt.getFullYear()+n,dt.getMonth(),1);
+    dt.setDate(Math.min(day,new Date(dt.getFullYear(),dt.getMonth()+1,0).getDate()));x=fmt(dt);}
+  if(o.until&&x>o.until)return '';
+  return x;
+}
+function repHtml(r,date){
+  const o=parseRule(r);let p='';
+  if(o.freq){
+    if(!o.until&&!o.count&&o.int===1){
+      if(o.freq==='DAILY'&&!o.byday.length)p='D';else if(o.freq==='WEEKLY'&&o.byday.join()==='MO,TU,WE,TH,FR')p='WD';
+      else if(o.freq==='WEEKLY'&&o.byday.length<=1)p='W';else if(o.freq==='MONTHLY'&&!o.byday.length)p='M';else if(o.freq==='YEARLY')p='Y';
+    }
+    if(!p)p='C';
+  }
+  const bd=o.byday.length?o.byday:[WDK[new Date((date||today())+'T12:00:00').getDay()]];
+  const opt=(v,l)=>`<option value="${v}" ${p===v?'selected':''}>${l}</option>`;
+  return `<label>Repetir</label><select id="f_rep" onchange="repUI()">${opt('','Não se repete')}${opt('D','Todo dia')}${opt('WD','Dias úteis (seg a sex)')}${opt('W','Toda semana')}${opt('M','Todo mês')}${opt('Y','Todo ano')}${opt('C','Personalizado…')}</select>
+    <div id="f_repc" class="cardx" style="display:none;background:#f6f5fb">
+      <div style="display:flex;gap:8px;align-items:center">A cada <input type="number" id="f_int" min="1" value="${o.int||1}" style="width:70px"><select id="f_freq" onchange="repUI()">${[['DAILY','dia(s)'],['WEEKLY','semana(s)'],['MONTHLY','mês(es)'],['YEARLY','ano(s)']].map(([v,l])=>`<option value="${v}" ${(o.freq||'WEEKLY')===v?'selected':''}>${l}</option>`).join('')}</select></div>
+      <div id="f_wd" class="seg" style="flex-wrap:wrap">${WDK.map((k,i)=>`<button type="button" class="${bd.includes(k)?'on':''}" data-k="${k}" onclick="this.classList.toggle('on')">${WDL[i]}</button>`).join('')}</div>
+      <label>Termina</label><select id="f_end" onchange="repUI()"><option value="">Nunca</option><option value="U" ${o.until?'selected':''}>Em uma data</option><option value="C" ${o.count?'selected':''}>Depois de algumas vezes</option></select>
+      <input type="date" id="f_until" value="${o.until||''}" style="margin-top:6px"><input type="number" id="f_cnt" min="1" value="${o.count||10}" style="margin-top:6px" placeholder="Quantas vezes">
+    </div>`;
+}
+function repUI(){
+  if(!$('f_rep'))return;
+  const c=$('f_rep').value==='C';$('f_repc').style.display=c?'block':'none';if(!c)return;
+  $('f_wd').style.display=$('f_freq').value==='WEEKLY'?'flex':'none';
+  const e=$('f_end').value;$('f_until').style.display=e==='U'?'block':'none';$('f_cnt').style.display=e==='C'?'block':'none';
+}
+function readRep(date,timed){
+  const p=$('f_rep')?$('f_rep').value:'';if(!p)return '';
+  const wd=WDK[new Date((date||today())+'T12:00:00').getDay()];
+  const o={freq:'',int:1,byday:[],until:'',count:0};
+  if(p==='D')o.freq='DAILY';else if(p==='WD'){o.freq='WEEKLY';o.byday=['MO','TU','WE','TH','FR'];}
+  else if(p==='W'){o.freq='WEEKLY';o.byday=[wd];}else if(p==='M')o.freq='MONTHLY';else if(p==='Y')o.freq='YEARLY';
+  else{o.freq=$('f_freq').value;o.int=Math.max(1,+$('f_int').value||1);
+    if(o.freq==='WEEKLY'){o.byday=[...document.querySelectorAll('#f_wd button.on')].map(b=>b.dataset.k);if(!o.byday.length)o.byday=[wd];}
+    const e=$('f_end').value;if(e==='U'&&$('f_until').value)o.until=$('f_until').value;if(e==='C')o.count=Math.max(1,+$('f_cnt').value||1);}
+  return buildRule(o,timed);
+}
 function calOf(id){return (S.cals||[]).find(c=>c.id===id);}
 function primId(){return ((S.cals||[]).find(c=>c.primary)||{}).id||'primary';}
 function newTask(o){return Object.assign({id:uid(),title:'',notes:'',prio:2,date:'',time:'',area:'',cal:'',done:false,doneAt:'',gcalId:'',gsync:'',subs:[],createdAt:today()},o);}
 function taskRow(t,noDrag){
   const sb=(t.subs||[]).length?`<span class="tag">✔ ${t.subs.filter(s=>s.done).length}/${t.subs.length}</span>`:'';
   const c=t.src&&calOf(t.cal);
-  const info=[t.src?`<span class="tag" ${c?`style="background:${c.color}22;color:${c.color}"`:''}>📅 ${esc(c?c.name:'agenda')}</span>`:'',sb,t.date?dayLabel(t.date)+(t.time?' · '+t.time:''):'sem data',t.area?`<span class="tag">${esc(t.area)}</span>`:'',`<span class="tag p${t.prio}">P${t.prio}</span>`,t.gsync==='pending'?'<span class="tag">aguardando sync</span>':''].join(' ');
-  return `<div class="row ${t.done?'done':''}" data-id="${t.id}">
+  const rl=ruleLabel(ruleOf(t));
+  const info=[t.src?`<span class="tag" ${c?`style="background:${c.color}22;color:${c.color}"`:''}>📅 ${esc(c?c.name:'agenda')}</span>`:'',sb,t.date?dayLabel(t.date)+(t.time?' · '+t.time:''):'sem data',rl?`<span class="tag">🔁 ${esc(rl)}</span>`:'',t.area?`<span class="tag">${esc(t.area)}</span>`:'',`<span class="tag p${t.prio}">P${t.prio}</span>`,t.gsync==='pending'?'<span class="tag">aguardando sync</span>':''].join(' ');
+  return `<div class="row ${t.done?'done':''}${selId===t.id?' sel':''}" data-id="${t.id}" oncontextmenu="return false">
     <button class="chk ${t.done?'on':''}" onclick="toggleTask('${t.id}')">${t.done?'✓':''}</button>
-    <div class="grow" onclick="openTask('${t.id}')"><div class="t">${esc(t.title)}</div><div class="meta">${info}</div></div>${noDrag===true?'':'<span class="hd" onpointerdown="dragStart(event,this)">⠿</span>'}</div>`;
+    <div class="grow" ${noDrag===true?'':`onpointerdown="lpStart(event,'${t.id}')"`} onclick="rowTap('${t.id}')"><div class="t">${esc(t.title)}</div><div class="meta">${info}</div></div>${noDrag===true?'':'<span class="hd" onpointerdown="dragStart(event,this)">⠿</span>'}</div>`;
 }
 function list(l,nd){return `<div class="card" data-kind="tasks">${l.map(x=>taskRow(x,nd===true)).join('')}</div>`;}
 /* Títulos que abrem e fecham (o app lembra o que você deixou fechado) */
@@ -179,9 +292,7 @@ function dragStart(e,h){
   const up=()=>{
     document.removeEventListener('pointermove',mv);document.removeEventListener('pointerup',up);document.removeEventListener('pointercancel',up);
     row.classList.remove('drag');
-    const ids=[...box.children].map(c=>c.dataset.id).filter(Boolean);
-    if(box.dataset.kind==='subs')reorderSubs(box.dataset.tid,ids);
-    else{ids.forEach((id,i)=>{const t=S.tasks.find(x=>x.id===id);if(t)S.ord[key(t)]=i;});save();render();}
+    saveBoxOrder(box);
   };
   document.addEventListener('pointermove',mv);document.addEventListener('pointerup',up);document.addEventListener('pointercancel',up);
 }
@@ -192,8 +303,10 @@ function subsHtml(t){
     `<div class="qa"><input id="ns" placeholder="Nova subtarefa" onkeydown="if(event.key==='Enter')addSub('${t.id}')"><button class="ghost" onclick="addSub('${t.id}')">+</button></div>`;
 }
 function refreshSubs(t){const b=$('subs');if(b)b.innerHTML=subsHtml(t);}
-function addSub(id){const v=$('ns').value.trim();if(!v)return;const t=S.tasks.find(x=>x.id===id);t.subs=t.subs||[];t.subs.push({id:uid(),title:v,done:false,line:null});save();refreshSubs(t);if(t.src==='g')pushGcal(t);setTimeout(()=>{const n=$('ns');if(n)n.focus();},30);}
-function togSub(id,sid){const t=S.tasks.find(x=>x.id===id);const s=t.subs.find(x=>x.id===sid);s.done=!s.done;save();refreshSubs(t);if(t.src==='g')pushGcal(t);}
+// Toda mudança vai para o Google: tarefas da agenda e tarefas do app que já estão marcadas na agenda
+const syncs=t=>t.src==='g'||(!t.src&&!!t.gcalId);
+function addSub(id){const v=$('ns').value.trim();if(!v)return;const t=S.tasks.find(x=>x.id===id);t.subs=t.subs||[];t.subs.push({id:uid(),title:v,done:false,line:null});save();refreshSubs(t);if(syncs(t))pushGcal(t);setTimeout(()=>{const n=$('ns');if(n)n.focus();},30);}
+function togSub(id,sid){const t=S.tasks.find(x=>x.id===id);const s=t.subs.find(x=>x.id===sid);s.done=!s.done;save();refreshSubs(t);if(syncs(t))pushGcal(t);}
 /* Linhas ☐/✅ da descrição de um evento: ler, trocar, apagar ou reordenar sem estragar a formatação do resto */
 const LRX=()=>/(^|<br\s*\/?>|<\/?(?:p|div|li|ul|ol)[^>]*>|\n)((?:\s|&nbsp;|<[^>]+>|[-•*])*)([☐✅])([\s\S]*?)(?=<br\s*\/?>|<\/?(?:p|div|li|ul|ol)[^>]*>|\n|$)/gi;
 function lineCount(raw){return (String(raw||'').match(LRX())||[]).length;}
@@ -206,13 +319,13 @@ function editSub(tid,sid){
   const t=S.tasks.find(x=>x.id===tid),s=t&&t.subs.find(x=>x.id===sid);if(!s)return;
   const v=prompt('Editar subtarefa',s.title);if(v==null||!v.trim())return;
   if(t.src==='g'&&s.line!=null){const k=knownSubs(t);if(!gSafe(t.raw,k.length))return;const n=k.indexOf(s);setGRaw(t,mapLines(t.raw,(L,i)=>i===n?{...L,tx:' '+esc(v.trim())}:L));}
-  else{s.title=v.trim();save();if(t.src==='g')pushGcal(t);}
+  else{s.title=v.trim();save();if(syncs(t))pushGcal(t);}
   refreshSubs(t);
 }
 function delSub(tid,sid){
   const t=S.tasks.find(x=>x.id===tid),s=t&&t.subs.find(x=>x.id===sid);if(!s)return;
   if(t.src==='g'&&s.line!=null){const k=knownSubs(t);if(!gSafe(t.raw,k.length))return;const n=k.indexOf(s);toTrash('sub',{title:s.title,done:s.done},tid);setGRaw(t,mapLines(t.raw,(L,i)=>i===n?null:L));}
-  else{toTrash('sub',{title:s.title,done:s.done},tid);t.subs=t.subs.filter(x=>x!==s);save();if(t.src==='g')pushGcal(t);}
+  else{toTrash('sub',{title:s.title,done:s.done},tid);t.subs=t.subs.filter(x=>x!==s);save();if(syncs(t))pushGcal(t);}
   refreshSubs(t);toast('Subtarefa foi para a lixeira');
 }
 function reorderSubs(tid,ids){
@@ -223,7 +336,7 @@ function reorderSubs(tid,ids){
     if(k.length!==t.subs.length||!gSafe(t.raw,k.length)){refreshSubs(t);return;}
     const segs=lineSegs(t.raw),order=nw.map(s=>k.indexOf(s));
     setGRaw(t,mapLines(t.raw,(L,i)=>segs[order[i]]));
-  }else{t.subs=nw;save();}
+  }else{t.subs=nw;save();if(syncs(t))pushGcal(t);}
   refreshSubs(t);
 }
 /* Subtarefas vindas da agenda: linhas da descrição do evento que começam com ☐ ou ✅ */
@@ -273,11 +386,11 @@ function restoreTrash(id){
   const it=S.trash.find(x=>x.id===id);if(!it)return;
   if(it.kind==='sub'){
     const p=S.tasks.find(x=>x.id===it.parent);
-    if(p){p.subs=p.subs||[];p.subs.push({id:uid(),title:it.data.title,done:it.data.done,line:null});save();if(p.src==='g')pushGcal(p);}
+    if(p){p.subs=p.subs||[];p.subs.push({id:uid(),title:it.data.title,done:it.data.done,line:null});save();if(syncs(p))pushGcal(p);}
     else{S.tasks.push(newTask({title:it.data.title}));}
   }else{
     const d=it.data;
-    const t=newTask({title:d.title,notes:d.notes||'',prio:d.prio||2,date:d.date||'',time:d.time||'',area:d.area||'',cal:d.cal||'',done:!!d.done,doneAt:d.doneAt||'',subs:(d.subs||[]).map(s=>({id:uid(),title:s.title,done:s.done,line:null}))});
+    const t=newTask({title:d.title,notes:d.notes||'',prio:d.prio||2,date:d.date||'',time:d.time||'',area:d.area||'',cal:d.cal||'',rule:d.rule||(d.rec&&S.rec[d.rec]?(S.rec[d.rec].r||[]).find(x=>/^RRULE:/i.test(x))||'':''),done:!!d.done,doneAt:d.doneAt||'',subs:(d.subs||[]).map(s=>({id:uid(),title:s.title,done:s.done,line:null}))});
     S.tasks.push(t);save();pushGcal(t);
   }
   S.trash=S.trash.filter(x=>x.id!==id);save();render();toast('Restaurado ✅');
@@ -310,10 +423,11 @@ function setF(f){tFilter=f;render();}
 function nextWeek(){const dow=new Date().getDay();const n=(8-dow)%7||7;return addDays(today(),n);}
 function vTarefas(){
   const FL=[['tudo','Tudo'],['hoje','Hoje'],['amanha','Amanhã'],['semana','Próxima semana'],['semdata','Sem data'],['lixeira','🗑 Lixeira']];
-  const seg=`<div class="seg">${FL.map(([k,l])=>`<button class="${tFilter===k?'on':''}" onclick="setF('${k}')">${l}</button>`).join('')}</div>`;
+  const seg=`<div class="seg" style="flex-wrap:wrap">${FL.map(([k,l])=>`<button class="${tFilter===k?'on':''}" onclick="setF('${k}')">${l}</button>`).join('')}</div>`;
   if(tFilter==='lixeira'){$('view').innerHTML=seg+vTrash();return;}
   $('view').innerHTML=seg+`<div class="qa"><input id="qt" placeholder="Ex.: Pagar luz amanhã 15h p1 #Casa" onkeydown="if(event.key==='Enter')quick()"><button class="btn" onclick="quick()">+</button></div>
     <div class="qa"><input placeholder="🔍 Buscar" value="${esc(tQ)}" oninput="tQ=this.value;drawT()" style="flex:2"><select onchange="tArea=this.value;drawT()" style="flex:1.3"><option value="">Todas as áreas</option>${AREAS.map(a=>`<option ${a===tArea?'selected':''}>${a}</option>`).join('')}</select><select onchange="tPrio=+this.value;drawT()" style="flex:1"><option value="0">Toda prioridade</option>${[1,2,3].map(p=>`<option value="${p}" ${tPrio===p?'selected':''}>P${p}</option>`).join('')}</select></div>
+    <p class="meta" style="margin:2px 4px">Para mudar a ordem: toque e segure a tarefa e use ▲ ▼, ou arraste pelo ⠿.</p>
     <div id="tlist"></div>`;
   drawT();
 }
@@ -321,14 +435,13 @@ function drawT(){
   const t=today(),w=addDays(t,7),tm=addDays(t,1),nw=nextWeek();
   const ok=x=>(!tQ||nrm(x.title).includes(nrm(tQ)))&&(!tArea||x.area===tArea)&&(!tPrio||x.prio===tPrio);
   const all=S.tasks.filter(ok),open=all.filter(x=>!x.done);
-  const byDate=l=>l.sort((a,b)=>a.date.localeCompare(b.date)||ordCmp(a,b));
   let G;
   if(tFilter==='hoje')G=[['t_late','Atrasadas',open.filter(x=>x.date&&x.date<t)],['t_today','Hoje',open.filter(x=>x.date===t)],['t_donet','Concluídas hoje',all.filter(x=>x.done&&x.doneAt===t)]];
   else if(tFilter==='amanha')G=[['t_tmr','Amanhã · '+dayLabel(tm),open.filter(x=>x.date===tm)]];
   else if(tFilter==='semana'){G=[];for(let i=0;i<7;i++){const d=addDays(nw,i);G.push(['t_w'+i,dayLabel(d),open.filter(x=>x.date===d)]);}}
   else if(tFilter==='semdata')G=[['t_nod','Sem data',open.filter(x=>!x.date)]];
   else G=[['t_late','Atrasadas',open.filter(x=>x.date&&x.date<t)],['t_today','Hoje',open.filter(x=>x.date===t)],['t_7','Próximos 7 dias',open.filter(x=>x.date>t&&x.date<=w)],['t_more','Mais adiante',open.filter(x=>x.date>w)],['t_nod','Sem data',open.filter(x=>!x.date)],['t_done','Concluídas recentes',all.filter(x=>x.done).sort((a,b)=>(b.doneAt||'').localeCompare(a.doneAt||'')).slice(0,15)]];
-  const h=G.map(([k,n,l])=>{if(!l.length)return '';const dated=k==='t_7'||k==='t_more'||k==='t_late';return sec(k,n,dated?list(byDate(l),true):k==='t_done'?list(l,true):list(sortT(l)),l.length);}).join('');
+  const h=G.map(([k,n,l])=>{if(!l.length)return '';const done=k==='t_done'||k==='t_donet';return sec(k,n,done?list(l,true):list(l.sort(byDateOrd)),l.length);}).join('');
   $('tlist').innerHTML=h||'<div class="empty">Nada por aqui 🎉</div>';
 }
 function quick(){
@@ -342,28 +455,33 @@ function quick(){
 }
 function toggleTask(id){
   const t=S.tasks.find(x=>x.id===id);if(!t)return;
+  // Tarefa do app que se repete e ainda não está na agenda: vai para a próxima vez
+  if(!t.done&&!t.src&&t.rule&&!t.gcalId){const nx=nextOcc(t.date||today(),t.rule);if(nx){t.date=nx;save();render();toast('Feito! Próxima vez: '+dayLabel(nx));return;}}
   t.done=!t.done;t.doneAt=t.done?today():'';
   save();pushGcal(t);render();
+  if(t.done&&t.src==='g'&&t.rec)toast('Feito! A próxima repetição aparece na data dela.');
 }
 function openTask(id,presetArea){
   const ex=id?S.tasks.find(x=>x.id===id):null;
   const t=ex||{title:'',notes:'',prio:2,date:today(),time:'',area:presetArea||'',cal:''};
   const isB=ex&&ex.src==='b',isG=ex&&ex.src==='g';
-  const cals=(S.cals||[]).filter(c=>c.write);
+  const cals=(S.cals||[]).filter(c=>c.write&&c.on!==false);
   const blk=isB?(S.gcal.find(e=>e.id===ex.gcalId)||{}).title||'':'';
   sheet(`<h3>${id?'Editar tarefa':'Nova tarefa'}</h3>
     ${ex&&ex.src?`<p class="meta">Vem do Google Agenda${isB?' (dentro do bloco “'+esc(blk)+'”)':''}. O que você mudar aqui também muda lá.</p>`:''}
     <label>O quê?</label><input id="f_title" value="${esc(t.title)}">
     ${ex&&ex.src?'':`<label>Notas</label><textarea id="f_notes" rows="2">${esc(t.notes)}</textarea>`}
     <div style="display:flex;gap:8px"><div style="flex:1.4"><label>Dia (vazio = sem data)</label><input type="date" id="f_date" value="${t.date||''}"></div><div style="flex:1"><label>Hora (opcional)</label><input type="time" id="f_time" value="${t.time||''}"></div></div>
-    ${isB?'<p class="meta">Se mudar o dia ou a hora, a tarefa sai do bloco e vira um evento próprio na agenda.</p>':''}
+    ${isB?'<p class="meta">Se mudar o dia ou a hora, a tarefa sai do bloco e vira um evento próprio na agenda. A repetição de um bloco é a do próprio evento, no Google.</p>':repHtml(ruleOf(t),t.date)}
+    ${isG&&ex.rec?`<label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" id="f_all" style="width:auto"> Mudar título e hora em todas as repetições</label><p class="meta">Sem marcar, título, dia e hora mudam só desta vez. A repetição sempre vale para todas.</p>`:''}
     <div style="display:flex;gap:8px"><div style="flex:1"><label>Prioridade</label><select id="f_prio"><option value="1">P1 · urgente</option><option value="2">P2 · importante</option><option value="3">P3 · quando der</option></select></div>
     <div style="flex:1"><label>Área</label><select id="f_area"><option value="">—</option>${AREAS.map(a=>`<option ${a===t.area?'selected':''}>${a}</option>`).join('')}</select></div></div>
-    ${!(ex&&ex.src)&&cals.length?`<label>Agenda do Google onde marcar (quando tiver dia)</label><select id="f_cal">${cals.map(c=>`<option value="${esc(c.id)}" ${(t.cal?c.id===t.cal:c.primary)?'selected':''}>${esc(c.name)}</option>`).join('')}</select>`:''}
+    ${!(ex&&ex.src)&&cals.length?`<label>Agenda do Google onde marcar (quando tiver dia)</label><select id="f_cal">${cals.map(c=>`<option value="${esc(c.id)}" ${(t.cal?c.id===t.cal:c.primary&&c.acct===((S.accts[0]||{}).id))?'selected':''}>${esc(c.name)}${S.accts.length>1?' · '+esc(c.acct||''):''}</option>`).join('')}</select>`:''}
     ${ex?`<label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" id="f_done" style="width:auto" ${ex.done?'checked':''}> Concluída</label>`:''}
     ${ex&&!isB?'<label>Subtarefas (toque no nome para editar · arraste ⠿ para mudar a ordem)</label><div id="subs">'+subsHtml(ex)+'</div>':(ex?'':'<p class="meta">Salve a tarefa para adicionar subtarefas.</p>')}
     <div class="qa" style="margin-top:16px"><button class="btn" style="flex:1" onclick="saveTask('${id||''}')">Salvar</button>${id?`<button class="danger" onclick="delTask('${id}')">🗑 Apagar</button>`:''}<button class="ghost" onclick="closeM();render()">Cancelar</button></div>`);
   $('f_prio').value=t.prio||2;
+  repUI();
 }
 /* Tira (rep=null) ou reescreve a linha de uma tarefa de bloco na descrição do evento */
 function blockPatch(t,ev,rep){
@@ -376,7 +494,9 @@ function saveTask(id){
   const title=$('f_title').value.trim();
   if(!title){toast('Escreva o que precisa ser feito');return;}
   const date=$('f_date').value,d={title,date,time:date?$('f_time').value:'',prio:+$('f_prio').value,area:$('f_area').value};
-  if(!id){const t=newTask({...d,notes:$('f_notes').value,cal:$('f_cal')?$('f_cal').value:''});S.tasks.push(t);save();closeM();pushGcal(t);render();toast('Salvo ✅');return;}
+  const rule=readRep(date||today(),!!d.time);
+  if(rule&&!d.date)d.date=today();
+  if(!id){const t=newTask({...d,rule,notes:$('f_notes').value,cal:$('f_cal')?$('f_cal').value:''});S.tasks.push(t);save();closeM();pushGcal(t);render();toast('Salvo ✅');return;}
   const t=S.tasks.find(x=>x.id===id);if(!t)return;
   const de=$('f_done'),wasDone=t.done;
   if(de&&de.checked!==t.done){t.done=de.checked;t.doneAt=t.done?today():'';}
@@ -394,23 +514,42 @@ function saveTask(id){
   }
   if(t.src==='g'){
     if(!d.date){toast('Tarefa da agenda precisa de um dia. Para tirar a data, apague e crie de novo.');return;}
-    Object.assign(t,d,{gfull:true});S.meta[t.id]={prio:d.prio,area:d.area};
-    save();closeM();pushGcal(t);render();toast('Salvo ✅');return;
+    const ev=S.gcal.find(e=>e.id===t.gcalId),dur=(ev&&ev.dur)||60;
+    const old=ruleOf(t),oldLine=old.find(x=>/^RRULE:/i.test(x))||'';
+    let later=false;
+    if(rule!==oldLine){
+      const mid=t.rec||t.gcalId,rest=old.filter(x=>!/^RRULE:/i.test(x));
+      const body={recurrence:rule?[rule,...rest]:[]};
+      if(!t.rec)Object.assign(body,timeBody(d.date,d.time,dur));
+      S.gq.push({cal:t.cal,id:mid,body});later=true;
+    }
+    const all=t.rec&&$('f_all')&&$('f_all').checked;
+    if(all){
+      const m=S.rec[t.rec]||{},body={summary:(t.done?'✅ ':'☐ ')+title};
+      if(d.time&&m.start&&m.start.dateTime)Object.assign(body,timeBody(m.start.dateTime.slice(0,10),d.time,dur));
+      S.gq.push({cal:t.cal,id:t.rec,body});later=true;
+    }
+    Object.assign(t,d,{gfull:!all});S.meta[t.rec?'r:'+t.rec:t.id]={prio:d.prio,area:d.area};
+    save();closeM();render();toast('Salvo ✅');
+    (async()=>{if(!all)await pushGcal(t);if(later){await flushPending();syncCal(false);}})();
+    return;
   }
   const nc=$('f_cal')?$('f_cal').value:(t.cal||'');
   if(t.gcalId&&(nc||primId())!==(t.cal||primId())){S.gdel.push({cal:t.cal||'primary',id:t.gcalId});t.gcalId='';}
-  Object.assign(t,d,{notes:$('f_notes')?$('f_notes').value:t.notes,cal:nc});
+  Object.assign(t,d,{rule,notes:$('f_notes')?$('f_notes').value:t.notes,cal:nc});
   if(!t.date)t.time='';
   save();closeM();pushGcal(t);render();toast('Salvo ✅');
 }
 function delTask(id){
   const t=S.tasks.find(x=>x.id===id);if(!t)return;
-  if(!confirm('Mandar esta tarefa para a lixeira?'+(t.src||t.gcalId?' Ela também sai do Google Agenda.':'')))return;
+  const rec=t.src==='g'&&t.rec;
+  if(!confirm('Mandar esta tarefa para a lixeira?'+(rec?' Sai do Google Agenda só esta vez (as outras repetições continuam).':(t.src||t.gcalId?' Ela também sai do Google Agenda.':''))))return;
   if(t.src==='b'){const ev=S.gcal.find(e=>e.id===t.gcalId);if(!ev||!gSafe(ev.raw,parseSubs(ev.desc).length))return;blockPatch(t,ev,null);}
   else if(t.gcalId)S.gdel.push({cal:t.cal||'primary',id:t.gcalId});
   toTrash('task',JSON.parse(JSON.stringify(t)));
   S.tasks=S.tasks.filter(x=>x.id!==id);
-  save();closeM();flushPending();render();toast('Foi para a lixeira (Tarefas → 🗑)');
+  if(selId===id)selId=null;
+  save();closeM();flushPending();render();toast('Foi para a lixeira (botão 🗑 lá em cima)');
 }
 
 /* ===================== HÁBITOS ===================== */
@@ -461,10 +600,10 @@ function vHoje(){
   const open=S.tasks.filter(x=>!x.done);
   const timed=open.filter(x=>x.date===t&&x.time).sort((a,b)=>a.time.localeCompare(b.time));
   const noTime=sortT(open.filter(x=>x.date===t&&!x.time));
-  const late=open.filter(x=>x.date&&x.date<t).sort((a,b)=>a.date.localeCompare(b.date)||ordCmp(a,b));
+  const late=open.filter(x=>x.date&&x.date<t).sort(byDateOrd);
   const tmr=sortT(open.filter(x=>x.date===addDays(t,1)));
   const nw=nextWeek(),nwEnd=addDays(nw,6);
-  const wk=open.filter(x=>x.date>=nw&&x.date<=nwEnd).sort((a,b)=>a.date.localeCompare(b.date)||ordCmp(a,b));
+  const wk=open.filter(x=>x.date>=nw&&x.date<=nwEnd).sort(byDateOrd);
   const doneT=S.tasks.filter(x=>x.done&&x.doneAt===t);
   const empty=m=>`<div class="card"><div class="empty">${m}</div></div>`;
   $('view').innerHTML=`
@@ -473,9 +612,9 @@ function vHoje(){
     ${capBox()}
     ${sec('h_timed','Com horário',timed.length?list(timed,true):empty('Nada com horário hoje.'),timed.length)}
     ${sec('h_today','Sem horário',noTime.length?list(noTime):empty('Nada sem horário para hoje.'),noTime.length)}
-    ${late.length?sec('h_late','<span style="color:var(--bad)">Atrasadas</span>',list(late,true),late.length):''}
+    ${late.length?sec('h_late','<span style="color:var(--bad)">Atrasadas</span>',list(late),late.length):''}
     ${tmr.length?sec('h_tmr','Amanhã',list(tmr),tmr.length):''}
-    ${wk.length?sec('h_week','Próxima semana',list(wk,true),wk.length):''}
+    ${wk.length?sec('h_week','Próxima semana',list(wk),wk.length):''}
     ${doneT.length?sec('h_done','Feitas hoje',list(doneT,true),doneT.length):''}
     ${sec('h_hab','Hábitos de hoje',`<div class="card">${S.habits.map(h=>habRow(h,t)).join('')||'<div class="empty">Nenhum hábito ainda (aba 🔁).</div>'}</div>`,S.habits.length)}
     ${emptyAreas()}`;
@@ -612,7 +751,7 @@ const evSort=(a,b)=>(a.allDay?0:1)-(b.allDay?0:1)||(a.time||'').localeCompare(b.
 const mins=t=>+t.slice(0,2)*60+ +t.slice(3,5);
 function weekStart(d){return addDays(d,-new Date(d+'T12:00:00').getDay());}
 function setAgV(v){S.cfg.agV=v;save();render();}
-function togCal(id){const c=calOf(decodeURIComponent(id));if(c){c.on=c.on===false;save();render();}}
+function togCal(id){const c=calOf(decodeURIComponent(id));if(c){c.on=c.on===false;buildFromGcal();save();render();}}
 function agMove(n){
   const v=S.cfg.agV||'agenda';
   if(v==='mes'){const d=new Date(agD+'T12:00:00');d.setDate(1);d.setMonth(d.getMonth()+n);agD=fmt(d);}
@@ -631,7 +770,9 @@ function vAgenda(){
   const v=S.cfg.agV||'agenda';
   const V=[['agenda','Agenda'],['dia','Dia'],['3dias','3 dias'],['semana','Semana'],['mes','Mês']];
   const cals=(S.cals||[]);
-  const chips=cals.length?`<div class="seg" style="flex-wrap:wrap">${cals.map(c=>`<button onclick="togCal('${encodeURIComponent(c.id)}')" style="${c.on!==false?`background:${c.color};color:#fff;border-color:${c.color}`:`color:${c.color}`}">${c.on!==false?'✓ ':''}${esc(c.name)}</button>`).join('')}</div>`:'<p class="meta">Sincronize para ver suas agendas.</p>';
+  const chip=c=>`<button onclick="togCal('${encodeURIComponent(c.id)}')" style="${c.on!==false?`background:${c.color};color:#fff;border-color:${c.color}`:`color:${c.color}`}">${c.on!==false?'✓ ':'○ '}${esc(c.name)}</button>`;
+  const accs=[...new Set(cals.map(c=>c.acct||''))];
+  const chips=cals.length?accs.map(a=>`${accs.length>1?`<div class="meta" style="margin:8px 4px 0">${esc(a||'Conta Google')}</div>`:''}<div class="seg" style="flex-wrap:wrap">${cals.filter(c=>(c.acct||'')===a).map(chip).join('')}</div>`).join('')+`<p class="meta" style="margin:4px">✓ = aparece na agenda e nas tarefas. Para outra conta Google: Ajustes → Adicionar conta.</p>`:'<p class="meta">Sincronize para ver suas agendas.</p>';
   let body='';
   if(v==='agenda')body=agList();
   else if(v==='mes')body=agMonth();
@@ -694,7 +835,7 @@ function openEvent(){
     <label>Dia</label><input type="date" id="e_d" value="${agD||today()}">
     <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" id="e_ad" style="width:auto" onchange="$('e_hrs').style.display=this.checked?'none':'flex'"> Dia inteiro</label>
     <div id="e_hrs" style="display:flex;gap:8px"><div style="flex:1"><label>Início</label><input type="time" id="e_s" value="09:00"></div><div style="flex:1"><label>Fim</label><input type="time" id="e_e" value="10:00"></div></div>
-    <label>Agenda</label><select id="e_c">${cals.map(c=>`<option value="${esc(c.id)}" ${c.primary?'selected':''}>${esc(c.name)}</option>`).join('')}</select>
+    <label>Agenda</label><select id="e_c">${cals.map(c=>`<option value="${esc(c.id)}" ${c.primary&&c.acct===((S.accts[0]||{}).id)?'selected':''}>${esc(c.name)}${S.accts.length>1?' · '+esc(c.acct||''):''}</option>`).join('')}</select>
     <label>Descrição (opcional)</label><textarea id="e_n" rows="2"></textarea>
     <div class="qa" style="margin-top:14px"><button class="btn" style="flex:1" onclick="saveEvent()">Salvar</button><button class="ghost" onclick="closeM()">Cancelar</button></div>`);
 }
@@ -706,8 +847,8 @@ async function saveEvent(){
   const body=Object.assign({summary:ti,description:$('e_n').value},timeBody(d,$('e_ad').checked?'':s,dur));
   const cal=$('e_c').value;
   closeM();
-  if(!navigator.onLine||!tokenOK()){S.gq.push({cal,body,method:'POST'});save();toast('Guardado. Vai para o Google quando houver internet.');return;}
-  const r=await gFetch(evUrl(cal),{method:'POST',body:JSON.stringify(body)});
+  if(!navigator.onLine||!tokenOK(acctOf(cal))){S.gq.push({cal,body,method:'POST'});save();toast('Guardado. Vai para o Google quando houver internet.');return;}
+  const r=await gFetch(evUrl(cal),{method:'POST',body:JSON.stringify(body)},acctOf(cal));
   if(r&&r.ok){toast('Evento criado ✅');syncCal(false);}else{S.gq.push({cal,body,method:'POST'});save();toast('Não foi agora; tento de novo depois.');}
 }
 
@@ -737,22 +878,25 @@ function vRevisao(){
 
 /* ===================== AJUSTES ===================== */
 function vAjustes(){
-  const conn=tokenOK();
+  const now=Date.now();
   const pend=S.tasks.filter(x=>x.gsync==='pending').length+S.gdel.length+S.gq.length;
+  const first=(S.accts[0]||{}).id||'';
+  const accts=S.accts.map(a=>{
+    const ok=a.exp>now,cs=S.cals.filter(c=>(c.acct||first)===a.id);
+    return `<div class="cardx"><div class="qa" style="margin-top:0"><div class="grow"><b style="word-break:break-all">${esc(a.id||'Conta Google')}</b><div class="meta">${ok?'✅ conectada':'⏸ precisa reconectar (toque em Conectar)'}</div></div><button class="ghost" onclick="connectG('${esc(a.id)}')">${ok?'Reconectar':'Conectar'}</button><button class="danger" onclick="removeAcct('${esc(a.id)}')">Sair</button></div>
+      ${cs.length?'<div class="meta">Agendas usadas no app (aparecem na Agenda e dão tarefas):</div>':''}
+      ${cs.map(c=>`<label style="display:flex;gap:10px;align-items:center;font-size:14px;color:var(--ink);margin:8px 0"><input type="checkbox" style="width:auto" ${c.on!==false?'checked':''} onchange="setCalOn('${encodeURIComponent(c.id)}',this.checked)"><span style="width:12px;height:12px;border-radius:3px;background:${c.color};flex:none"></span>${esc(c.name)}${c.write?'':' <span class="meta">(só leitura)</span>'}</label>`).join('')||'<p class="meta">Toque em Sincronizar para ver as agendas.</p>'}</div>`;
+  }).join('');
   $('view').innerHTML=`
-    <h2>Agenda do Google</h2>
-    <div class="cardx">
-      <p class="meta" style="margin-top:0">Status: <b>${conn?'✅ conectada':'não conectada'}</b>${pend?` · ${pend} alteração(ões) esperando internet`:''}</p>
-      <label class="meta">Client ID do Google (uma vez só)</label>
-      <input id="cid" value="${esc(S.cfg.clientId)}" placeholder="xxxxx.apps.googleusercontent.com">
-      <div class="qa" style="margin-top:10px"><button class="btn" onclick="saveCid()">Salvar</button><button class="ghost" onclick="connectG()">${conn?'Reconectar':'Conectar'}</button><button class="ghost" onclick="syncCal(true)">Sincronizar</button>${conn?'<button class="danger" onclick="disconnectG()">Sair</button>':''}</div>
-      <div class="steps"><b>Como pegar o Client ID (≈5 min, só uma vez):</b><br>
-      1. Entre em console.cloud.google.com e crie um projeto.<br>
-      2. Em "APIs e serviços", ative a <b>Google Calendar API</b>.<br>
-      3. Em "Tela de consentimento OAuth", escolha Externo e adicione o seu e-mail como usuário de teste.<br>
-      4. Em "Credenciais", crie um <b>ID do cliente OAuth</b> do tipo "Aplicativo da Web". Em "Origens JavaScript autorizadas", coloque o endereço onde o app está publicado.<br>
-      5. Copie o ID e cole aqui.</div>
-    </div>
+    <h2>Contas do Google Agenda</h2>
+    ${accts||'<div class="cardx"><p class="meta" style="margin-top:0">Nenhuma conta conectada.</p></div>'}
+    <div class="qa"><button class="btn" style="flex:1" onclick="connectG(${S.accts.length?"'new'":"''"})">${S.accts.length?'+ Adicionar outra conta Google':'Conectar conta Google'}</button><button class="ghost" onclick="syncCal(true)">🔄 Sincronizar</button></div>
+    ${pend?`<p class="meta">${pend} alteração(ões) esperando internet para ir ao Google.</p>`:''}
+    <p class="meta">Cada conta nova precisa estar liberada como "usuária de teste" no projeto do Google. Se aparecer "acesso bloqueado", me peça para liberar o e-mail.</p>
+    <h2>Lixeira</h2>
+    <div class="cardx"><div class="qa" style="margin:0"><div class="grow">${S.trash.length} item(ns) apagado(s) nos últimos 30 dias</div><button class="ghost" onclick="tFilter='lixeira';go('tarefas')">🗑 Abrir lixeira</button></div></div>
+    <h2>Como digitar rápido</h2>
+    <div class="cardx steps">Escreva tudo numa linha só, como no Todoist:<br><b>Pagar luz amanhã 15h p1 #Casa</b><br>· dia: hoje, amanhã, segunda… ou 05/01<br>· hora: 15h, 9h30 ou 14:00<br>· prioridade: p1, p2, p3<br>· área: #Casa, #Trabalho, #Maria…<br>Para repetir (todo dia, toda semana…), abra a tarefa e use "Repetir".</div>
     <h2>Backup dos seus dados</h2>
     <div class="cardx">
       <div class="qa"><button class="ghost" style="flex:1" onclick="exportData()">Exportar</button><label class="ghost" style="flex:1;text-align:center;padding:9px 12px;border-radius:10px">Importar<input type="file" accept="application/json" style="display:none" onchange="importData(this.files[0])"></label></div>
@@ -760,111 +904,155 @@ function vAjustes(){
     </div>
     <h2>Instalar no celular</h2>
     <div class="cardx steps">No navegador do celular (Chrome ou Firefox): menu ⋮ → <b>Instalar</b> ou <b>Adicionar à tela inicial</b>. Assim abre como app, inclusive sem internet.</div>
-    <h2>Como digitar rápido</h2>
-    <div class="cardx steps">Escreva tudo numa linha só, como no Todoist:<br><b>Pagar luz amanhã 15h p1 #Casa</b><br>· dia: hoje, amanhã, segunda… ou 05/01<br>· hora: 15h, 9h30 ou 14:00<br>· prioridade: p1, p2, p3<br>· área: #Casa, #Trabalho, #Maria…</div>`;
+    ${sec('aj_cid','Avançado',`<div class="cardx"><label class="meta">Client ID do Google</label><input id="cid" value="${esc(S.cfg.clientId)}"><div class="qa"><button class="ghost" onclick="saveCid()">Salvar</button></div></div>`)}`;
 }
 function saveCid(){S.cfg.clientId=$('cid').value.trim();save();toast('Client ID salvo');render();}
 
-/* ===================== GOOGLE AGENDA ===================== */
-function tokenOK(){return !!(S.gtok&&S.gtok.exp>Date.now());}
+/* ===================== GOOGLE AGENDA (uma ou várias contas) ===================== */
+function liveAccts(){const n=Date.now();return S.accts.filter(a=>a.exp>n);}
+function tokOf(acct){const n=Date.now();return S.accts.find(a=>a.id===acct&&a.exp>n)||(acct?null:S.accts.find(a=>a.exp>n));}
+function tokenOK(acct){return acct===undefined?liveAccts().length>0:!!tokOf(acct);}
+function acctOf(cal){const c=calOf(cal);return c&&c.acct?c.acct:((S.accts[0]||{}).id||'');}
 function gSetup(){
   if(!S.cfg.clientId||!window.google||!google.accounts)return false;
   if(!tokenClient)tokenClient=google.accounts.oauth2.initTokenClient({client_id:S.cfg.clientId,scope:SCOPE,callback:onToken});
   return true;
 }
-function connectG(){
-  if(!S.cfg.clientId){toast('Cole o Client ID primeiro (em Ajustes)');return;}
+/* hint: '' = conta principal · 'new' = escolher outra conta · e-mail = reconectar essa conta */
+function connectG(hint){
+  if(!S.cfg.clientId){toast('Falta o Client ID (Ajustes)');return;}
   if(!navigator.onLine){toast('Sem internet agora');return;}
   if(!gSetup()){toast('Google ainda carregando. Tente de novo em instantes.');return;}
-  tokenClient.requestAccessToken({prompt:tokenOK()?'':'consent'});
+  if(hint==='new')tokenClient.requestAccessToken({prompt:'select_account consent'});
+  else if(hint)tokenClient.requestAccessToken({prompt:'',hint});
+  else tokenClient.requestAccessToken({prompt:S.accts.length?'':'consent'});
 }
-function onToken(r){
+async function onToken(r){
   if(r.error){toast('Não conectou: '+r.error);return;}
-  S.gtok={t:r.access_token,exp:Date.now()+((r.expires_in||3600)-120)*1000};
-  save();toast('Agenda conectada ✅');syncCal(true);
+  const tok={t:r.access_token,exp:Date.now()+((r.expires_in||3600)-120)*1000};
+  let id='';
+  try{const x=await fetch(CALB+'users/me/calendarList?minAccessRole=owner&maxResults=250',{headers:{Authorization:'Bearer '+tok.t}});
+    if(x.ok){const j=await x.json();const p=(j.items||[]).find(c=>c.primary);if(p)id=p.id;}}catch(e){}
+  let a=S.accts.find(x=>x.id===id)||S.accts.find(x=>x.id==='');
+  if(a)Object.assign(a,tok,{id});else S.accts.push({id,...tok});
+  save();toast('Conta conectada ✅');syncCal(true);
 }
-function disconnectG(){S.gtok=null;save();toast('Desconectado');render();}
-async function gFetch(url,opts={}){
+function removeAcct(id){
+  if(!confirm('Tirar a conta '+(id||'')+' do app? Nada é apagado no Google.'))return;
+  const cs=new Set(S.cals.filter(c=>(c.acct||'')===id).map(c=>c.id));
+  S.accts=S.accts.filter(a=>a.id!==id);S.cals=S.cals.filter(c=>!cs.has(c.id));S.gcal=S.gcal.filter(e=>!cs.has(e.cal));
+  buildFromGcal();save();render();
+}
+function setCalOn(id,on){const c=calOf(decodeURIComponent(id));if(!c)return;c.on=on;buildFromGcal();save();render();}
+async function gFetch(url,opts={},acct){
+  const a=tokOf(acct);if(!a)return null;
   try{
-    const r=await fetch(url,{...opts,headers:{Authorization:'Bearer '+S.gtok.t,'Content-Type':'application/json'}});
-    if(r.status===401){S.gtok=null;save();toast('Reconecte a agenda (Ajustes)');return null;}
+    const r=await fetch(url,{...opts,headers:{Authorization:'Bearer '+a.t,'Content-Type':'application/json'}});
+    if(r.status===401){a.exp=0;save();toast('Reconecte a conta '+(a.id||'Google')+' (Ajustes)');return null;}
     return r;
   }catch(e){return null;}
 }
 let syncing=false;
 async function syncCal(manual){
   if(!navigator.onLine){if(manual)toast('Sem internet agora');return;}
-  if(!tokenOK()){if(manual)connectG();return;}
+  const live=liveAccts();
+  if(!live.length){if(manual)connectG();return;}
   if(syncing)return;syncing=true;
   try{
   await flushPending();
   const min=new Date();min.setDate(min.getDate()-35);
   const max=new Date();max.setDate(max.getDate()+120);
   const q=`?singleEvents=true&orderBy=startTime&maxResults=500&timeMin=${encodeURIComponent(min.toISOString())}&timeMax=${encodeURIComponent(max.toISOString())}`;
-  // TODAS as agendas da conta: as dos e-mails, as que você criou e as compartilhadas
-  const rc=await gFetch(`${CALB}users/me/calendarList?minAccessRole=reader&showHidden=false`);
-  if(!rc)return;
-  if(rc.ok){
-    const jc=await rc.json(),old={};(S.cals||[]).forEach(c=>{old[c.id]=c;});
-    S.cals=(jc.items||[]).map(c=>({id:c.id,name:c.summaryOverride||c.summary||c.id,color:c.backgroundColor||'#4285f4',primary:!!c.primary,write:c.accessRole==='owner'||c.accessRole==='writer',sel:c.selected!==false,on:old[c.id]?old[c.id].on:c.selected!==false}))
-      .sort((a,b)=>(b.primary-a.primary)||a.name.localeCompare(b.name));
+  // Agendas de cada conta conectada: as dos e-mails, as que você criou e as compartilhadas
+  const old={};S.cals.forEach(c=>{old[c.id]=c;});
+  const liveIds=new Set(live.map(a=>a.id));
+  let cals=S.cals.filter(c=>c.acct&&!liveIds.has(c.acct));   // contas sem conexão agora: mantém o que já tinha
+  const fetched=new Set();
+  for(const a of live){
+    const rc=await gFetch(`${CALB}users/me/calendarList?minAccessRole=reader&maxResults=250`,{},a.id);
+    if(!rc||!rc.ok)continue;
+    const jc=await rc.json(),items=jc.items||[];
+    if(!a.id){const p=items.find(c=>c.primary);if(p)a.id=p.id;}
+    items.forEach(c=>{if(cals.some(x=>x.id===c.id))return;
+      cals.push({id:c.id,acct:a.id,name:c.summaryOverride||c.summary||c.id,color:c.backgroundColor||'#4285f4',primary:!!c.primary,write:c.accessRole==='owner'||c.accessRole==='writer',on:old[c.id]?old[c.id].on!==false:c.selected!==false});
+      fetched.add(c.id);});
   }
-  const cals=S.cals.length?S.cals:[{id:'primary',name:'',sel:true}];
-  const all=[];
-  for(const c of cals){
+  const order=S.accts.map(a=>a.id);
+  S.cals=cals.sort((a,b)=>(order.indexOf(a.acct)-order.indexOf(b.acct))||(b.primary-a.primary)||a.name.localeCompare(b.name));
+  const raw=[];
+  for(const c of S.cals.filter(c=>fetched.has(c.id))){
     let pt='',pages=0;
     do{
-      const r=await gFetch(evUrl(c.id)+q+(pt?'&pageToken='+encodeURIComponent(pt):''));
-      if(!r)return;
+      const r=await gFetch(evUrl(c.id)+q+(pt?'&pageToken='+encodeURIComponent(pt):''),{},c.acct);
+      if(!r)break;
       if(!r.ok)break;
       const j=await r.json();
-      (j.items||[]).forEach(e=>{e._cal=c.id;e._calName=c.name||'';all.push(e);});
+      (j.items||[]).forEach(e=>{e._cal=c.id;e._calName=c.name||'';raw.push(e);});
       pt=j.nextPageToken||'';pages++;
     }while(pt&&pages<6);
   }
   const hhmm=d=>String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
-  S.gcal=all.filter(e=>e.status!=='cancelled'&&e.start).map(e=>{
+  const fresh=raw.filter(e=>e.status!=='cancelled'&&e.start).map(e=>{
     const allDay=!!e.start.date;
     const dt=new Date(e.start.dateTime||(e.start.date+'T00:00:00'));
     const en=e.end?new Date(e.end.dateTime||(e.end.date+'T00:00:00')):dt;
     const sum=e.summary||'(sem título)';
     const checklist=/^[☐✅]/.test(sum),hasL=checklist||/[☐✅]/.test(e.description||'');
-    return {id:e.id,sum,title:checklist?sum.replace(/^[☐✅]\s*/,''):sum,checklist,done:/^✅/.test(sum),
+    return {id:e.id,rec:e.recurringEventId||'',sum,title:checklist?sum.replace(/^[☐✅]\s*/,''):sum,checklist,done:/^✅/.test(sum),
       desc:hasL?plainDesc(e.description):'',raw:hasL?(e.description||''):'',note:e.description?plainDesc(e.description).trim().slice(0,1000):'',
       cal:e._cal,calName:e._calName,colorId:e.colorId||'',link:e.htmlLink||'',
       dur:allDay?0:Math.max(0,Math.round((en-dt)/60000)),end:allDay?'':hhmm(en),
       endDate:allDay?addDays(e.end&&e.end.date?e.end.date:e.start.date,-1):fmt(dt),
       area:areaOf(e._calName||'',sum),loc:e.location||'',allDay,date:allDay?e.start.date:fmt(dt),time:allDay?'':hhmm(dt)};
   });
-  // Tarefas vêm só das agendas que estão marcadas no Google
-  const sel=new Set(cals.filter(c=>c.sel!==false).map(c=>c.id)),selOK=e=>sel.has(e.cal);
-  // Eventos que começam com ☐ ou ✅ viram tarefas no app
-  const appIds=new Set(S.tasks.filter(x=>!x.src&&x.gcalId).map(x=>x.gcalId));
-  const oldG={};S.tasks.filter(x=>x.src==='g').forEach(x=>{oldG[x.gcalId]=x;});
-  const gt=S.gcal.filter(e=>e.checklist&&selOK(e)&&!appIds.has(e.id)).map(e=>{
-    const o=oldG[e.id],keep=!!(o&&o.gsync==='pending'),id='g'+e.id,m=S.meta[id]||{};
-    if(keep)return o;
-    return {id,src:'g',gcalId:e.id,cal:e.cal,title:e.title,notes:'',prio:m.prio||2,date:e.date,time:e.time,area:m.area!=null?m.area:e.area,done:e.done,doneAt:e.done?(o&&o.doneAt)||e.date:'',gsync:'',subs:parseSubs(e.desc),desc:e.desc,raw:e.raw,createdAt:today()};
-  });
-  // Tarefas dentro dos blocos (Trabalho, Casa, Autocuidado…): linhas ☐/✅ na descrição de qualquer evento
-  const oldB={};S.tasks.filter(x=>x.src==='b').forEach(x=>{oldB[x.id]=x;});
-  const bt=[];
-  S.gcal.filter(e=>!e.checklist&&e.raw&&selOK(e)&&!appIds.has(e.id)&&e.date>=addDays(today(),-1)).forEach(e=>{
-    const noDate=/Pend[êe]ncias/i.test(e.title);
-    parseSubs(e.desc).forEach((s,n)=>{
-      const id='b'+e.id+'_'+n,o=oldB[id],keep=!!(o&&o.gsync==='pending'),m=S.meta['b:'+e.id+':'+s.title]||{};
-      bt.push({id,src:'b',gcalId:e.id,cal:e.cal,idx:n,title:s.title,notes:'',prio:m.prio||2,date:noDate?'':e.date,time:'',area:m.area!=null?m.area:e.area,done:keep?o.done:s.done,doneAt:s.done?(o&&o.doneAt)||e.date:'',gsync:keep?'pending':'',subs:[],createdAt:today()});
-    });
-  });
-  S.tasks=S.tasks.filter(x=>!x.src).concat(gt,bt);
+  S.gcal=fresh.concat(S.gcal.filter(e=>!fetched.has(e.cal)&&S.cals.some(c=>c.id===e.cal)));
+  // Repetição das tarefas que vêm do Google (lê a regra do evento "mãe")
+  const masters=[...new Map(fresh.filter(e=>e.checklist&&e.rec).map(e=>[e.rec,e.cal])).entries()].slice(0,60);
+  for(const [mid,cal] of masters){
+    const r=await gFetch(evUrl(cal,mid),{},acctOf(cal));
+    if(r&&r.ok){const j=await r.json();S.rec[mid]={r:j.recurrence||[],start:j.start,end:j.end};}
+  }
+  buildFromGcal();
   // Histórico de horas por área (alimenta a Roda); recalcula os últimos 35 dias e guarda o resto
   const tdy=today(),hfrom=addDays(tdy,-35);
   Object.keys(S.hist).forEach(d=>{if(d>=hfrom&&d<=tdy)delete S.hist[d];});
-  S.gcal.forEach(e=>{if(!e.dur||!e.area||!selOK(e)||e.date>tdy||e.date<hfrom)return;const h=S.hist[e.date]=S.hist[e.date]||{};h[e.area]=(h[e.area]||0)+e.dur;});
+  S.gcal.forEach(e=>{if(!e.dur||!e.area||!calOn(e.cal)||e.date>tdy||e.date<hfrom)return;const h=S.hist[e.date]=S.hist[e.date]||{};h[e.area]=(h[e.area]||0)+e.dur;});
   save();
   render();
   if(manual)toast('Agenda sincronizada ✅');
   }finally{syncing=false;}
+}
+/* Monta as tarefas a partir dos eventos guardados (também roda sem internet, ao ligar/desligar uma agenda) */
+function buildFromGcal(){
+  const tdy=today(),selOK=e=>calOn(e.cal);
+  const appIds=new Set(S.tasks.filter(x=>!x.src&&x.gcalId).map(x=>x.gcalId));
+  // Tarefas do app que estão na agenda: o que mudar no Google volta para o app
+  S.tasks.filter(x=>!x.src&&x.gcalId&&x.gsync!=='pending').forEach(t=>{
+    const e=S.gcal.find(v=>v.id===t.gcalId);if(!e)return;
+    t.title=e.title;if(e.done!==t.done){t.done=e.done;t.doneAt=e.done?(t.doneAt||tdy):'';}
+    t.date=e.date;t.time=e.time;
+    const L=parseSubs(e.desc);(t.subs||[]).forEach(s=>{const m=L.find(l=>l.title===s.title);if(m)s.done=m.done;});
+  });
+  // Eventos que começam com ☐ ou ✅ viram tarefas. Nas que se repetem, aparece só a próxima vez.
+  const oldG={};S.tasks.filter(x=>x.src==='g').forEach(x=>{oldG[x.gcalId]=x;});
+  const cand=S.gcal.filter(e=>e.checklist&&selOK(e)&&!appIds.has(e.id)&&!appIds.has(e.rec));
+  const nextOf={};cand.forEach(e=>{if(e.rec&&!e.done&&e.date>=tdy){const c=nextOf[e.rec];if(!c||e.date<c.date)nextOf[e.rec]=e;}});
+  const gt=cand.filter(e=>!e.rec||(e.done&&e.date>=addDays(tdy,-14))||nextOf[e.rec]===e).map(e=>{
+    const o=oldG[e.id],id='g'+e.id,m=S.meta[id]||S.meta['r:'+e.rec]||{};
+    if(o&&o.gsync==='pending')return o;
+    return {id,src:'g',gcalId:e.id,rec:e.rec,cal:e.cal,title:e.title,notes:'',prio:m.prio||2,date:e.date,time:e.time,area:m.area!=null?m.area:e.area,done:e.done,doneAt:e.done?(o&&o.doneAt)||e.date:'',gsync:'',subs:parseSubs(e.desc),desc:e.desc,raw:e.raw,createdAt:tdy};
+  });
+  // Tarefas dentro dos blocos (Trabalho, Casa, Autocuidado…): linhas ☐/✅ na descrição dos eventos de ontem até 2 semanas
+  const oldB={};S.tasks.filter(x=>x.src==='b').forEach(x=>{oldB[x.id]=x;});
+  const bt=[];
+  S.gcal.filter(e=>!e.checklist&&e.raw&&selOK(e)&&!appIds.has(e.id)&&e.date>=addDays(tdy,-1)&&e.date<=addDays(tdy,13)).forEach(e=>{
+    const noDate=/Pend[êe]ncias/i.test(e.title);
+    parseSubs(e.desc).forEach((s,n)=>{
+      const id='b'+e.id+'_'+n,o=oldB[id],keep=!!(o&&o.gsync==='pending'),m=S.meta['b:'+e.id+':'+s.title]||{};
+      bt.push({id,src:'b',gcalId:e.id,cal:e.cal,idx:n,title:s.title,notes:'',prio:m.prio||2,date:noDate?'':e.date,time:'',area:m.area!=null?m.area:e.area,done:keep?o.done:s.done,doneAt:s.done?(o&&o.doneAt)||e.date:'',gsync:keep?'pending':'',subs:[],createdAt:tdy});
+    });
+  });
+  S.tasks=S.tasks.filter(x=>!x.src).concat(gt,bt);
 }
 function timeBody(date,time,dur){
   if(!time)return {start:{date},end:{date:addDays(date,1)}};
@@ -872,40 +1060,47 @@ function timeBody(date,time,dur){
   const d=new Date(`${date}T${time}:00`);d.setMinutes(d.getMinutes()+(dur||60));
   return {start:{dateTime:`${date}T${time}:00`,timeZone:tz},end:{dateTime:`${fmt(d)}T${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:00`,timeZone:tz}};
 }
+/* Evento de uma tarefa do app: título com ☐/✅, subtarefas como linhas ☐/✅, repetição */
 function evBody(t){
-  return Object.assign({summary:(t.done?'✅ ':'☐ ')+t.title,description:(t.notes||'')+(t.area?'\nÁrea: '+t.area:'')+'\n(criado pelo app Minha Organização)'},timeBody(t.date,t.time,60));
+  const subs=(t.subs||[]).map(s=>(s.done?'✅ ':'☐ ')+s.title).join('\n');
+  const b=Object.assign({summary:(t.done?'✅ ':'☐ ')+t.title,description:[t.notes||'',subs,t.area?'Área: '+t.area:'','(criado pelo app Minha Organização)'].filter(Boolean).join('\n')},timeBody(t.date,t.time,60));
+  if(t.rule)b.recurrence=[t.rule];
+  return b;
 }
 // Tarefa com data vai para a agenda do Google: com hora = evento com horário; sem hora = evento de dia inteiro.
 async function pushGcal(t){
   if(!t)return;
+  const cal=t.cal||'primary',acct=acctOf(cal);
+  if(!navigator.onLine||!tokenOK(acct)){if(t.src||t.date||t.gcalId){t.gsync='pending';save();}return;}
   if(t.src==='g'){
-    if(!navigator.onLine||!tokenOK()){t.gsync='pending';save();return;}
     const body={summary:(t.done?'✅ ':'☐ ')+t.title};
     if(t.subs&&t.subs.length)body.description=buildDesc(t);
     else if(t.rawDirty)body.description=t.raw||'';
     if(t.gfull){const ev=S.gcal.find(e=>e.id===t.gcalId);Object.assign(body,timeBody(t.date,t.time,(ev&&ev.dur)||60));}
-    const r=await gFetch(evUrl(t.cal||'primary',t.gcalId),{method:'PATCH',body:JSON.stringify(body)});
-    if(r&&r.ok){t.gsync='';t.gfull=false;t.rawDirty=false;}else t.gsync='pending';
+    const r=await gFetch(evUrl(cal,t.gcalId),{method:'PATCH',body:JSON.stringify(body)},acct);
+    if(r&&r.ok){t.gsync='';t.gfull=false;t.rawDirty=false;const ev=S.gcal.find(e=>e.id===t.gcalId);if(ev){ev.done=t.done;ev.sum=body.summary;}}else t.gsync='pending';
     save();return;
   }
   if(t.src==='b'){
-    if(!navigator.onLine||!tokenOK()){t.gsync='pending';save();return;}
     const ev=S.gcal.find(e=>e.id===t.gcalId);
     if(!ev){t.gsync='pending';save();return;}
     ev.raw=setGlyphAt(ev.raw,t.idx,t.done);ev.desc=plainDesc(ev.raw);
-    const r=await gFetch(evUrl(t.cal||'primary',t.gcalId),{method:'PATCH',body:JSON.stringify({description:ev.raw})});
+    const r=await gFetch(evUrl(cal,t.gcalId),{method:'PATCH',body:JSON.stringify({description:ev.raw})},acct);
     t.gsync=(r&&r.ok)?'':'pending';save();return;
   }
   if(!t.date){
-    if(t.gcalId){S.gdel.push({cal:t.cal||'primary',id:t.gcalId});t.gcalId='';t.gsync='';save();flushPending();}
+    if(t.gcalId){S.gdel.push({cal,id:t.gcalId});t.gcalId='';t.gsync='';save();flushPending();}
     return;
   }
-  if(!navigator.onLine||!tokenOK()){t.gsync='pending';save();return;}
-  const cal=t.cal||'primary';
   let r;
-  if(t.gcalId)r=await gFetch(evUrl(cal,t.gcalId),{method:'PUT',body:JSON.stringify(evBody(t))});
-  if(!r||!r.ok)r=await gFetch(evUrl(cal),{method:'POST',body:JSON.stringify(evBody(t))});
-  if(r&&r.ok){const j=await r.json();t.gcalId=j.id;t.gsync='';}
+  if(t.gcalId)r=await gFetch(evUrl(cal,t.gcalId),{method:'PUT',body:JSON.stringify(evBody(t))},acct);
+  if(!r||!r.ok)r=await gFetch(evUrl(cal),{method:'POST',body:JSON.stringify(evBody(t))},acct);
+  if(r&&r.ok){
+    const j=await r.json();t.gcalId=j.id;t.gsync='';
+    const ev=S.gcal.find(e=>e.id===j.id);if(ev){ev.title=t.title;ev.done=t.done;ev.date=t.date;ev.time=t.time;ev.desc=plainDesc(j.description||'');}
+    // Tarefa que se repete: a partir de agora quem cuida das repetições é o Google
+    if(t.rule){S.meta['r:'+j.id]={prio:t.prio,area:t.area};S.tasks=S.tasks.filter(x=>x!==t);save();setTimeout(()=>syncCal(false),800);return;}
+  }
   else t.gsync='pending';
   save();
 }
@@ -913,25 +1108,25 @@ async function flushPending(){
   if(!navigator.onLine||!tokenOK())return;
   for(const it of S.gdel.splice(0)){
     const o=typeof it==='string'?{cal:'primary',id:it}:it;
-    const r=await gFetch(evUrl(o.cal,o.id),{method:'DELETE'});
+    const r=await gFetch(evUrl(o.cal,o.id),{method:'DELETE'},acctOf(o.cal));
     if(!r)S.gdel.push(o);
   }
   for(const q of S.gq.splice(0)){
-    const r=await gFetch(evUrl(q.cal,q.id),{method:q.method||'PATCH',body:JSON.stringify(q.body)});
+    const r=await gFetch(evUrl(q.cal,q.id),{method:q.method||'PATCH',body:JSON.stringify(q.body)},acctOf(q.cal));
     if(!r)S.gq.push(q);
   }
   for(const t of S.tasks.filter(x=>x.gsync==='pending')){await pushGcal(t);}
   save();
 }
 function exportData(){
-  const blob=new Blob([JSON.stringify({...S,gtok:null},null,2)],{type:'application/json'});
+  const blob=new Blob([JSON.stringify({...S,gtok:null,accts:[]},null,2)],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='minha-organizacao-'+today()+'.json';a.click();
 }
 function importData(file){
   if(!file)return;
   const rd=new FileReader();
   rd.onload=()=>{
-    try{const d=JSON.parse(rd.result);S=Object.assign(structuredClone(DEF),d,{gtok:S.gtok});save();toast('Backup importado ✅');render();}
+    try{const d=JSON.parse(rd.result);S=Object.assign(structuredClone(DEF),d,{gtok:null,accts:S.accts});save();toast('Backup importado ✅');render();}
     catch(e){toast('Arquivo inválido');}
   };
   rd.readAsText(file);
